@@ -8,6 +8,7 @@ import {
   listCustomerOrders,
   type CaktoOrder,
 } from "@/lib/billing/caktoApi";
+import { mirrorActivation, mirrorDeactivation } from "@/lib/billing/caktoForward";
 import { zeroLegacyCredits, type Supabase } from "@/lib/billing/caktoEvents";
 import { ENTITLED_SUBSCRIPTION_STATUSES } from "@/lib/billing/caktoSync";
 
@@ -197,6 +198,8 @@ async function applyDecision(supabase: Supabase, row: Row, decision: Decision): 
     if (decision.reason.includes("refunded") || decision.reason.includes("chargedback")) {
       await zeroLegacyCredits(supabase, row.user_id);
     }
+    // Vencer sem renovar NÃO corta a conta de destino (ela tem o próprio vencimento).
+    if (!decision.reason.startsWith("expired")) await mirrorDeactivation(supabase, row.user_id);
   } else {
     // Mesma função de ativação do webhook e do Stripe — só atualiza a linha
     // existente (upsert por stripe_subscription_id).
@@ -209,6 +212,7 @@ async function applyDecision(supabase: Supabase, row: Row, decision: Decision): 
       p_current_period_end: decision.periodEnd,
     });
     if (error) throw new Error(`apply_subscription_plan (extensão) falhou: ${error.message}`);
+    await mirrorActivation(supabase, row.user_id, decision.plan, decision.periodEnd);
   }
 
   // Trilha de auditoria no mesmo log dos eventos da Cakto. Falhar aqui não

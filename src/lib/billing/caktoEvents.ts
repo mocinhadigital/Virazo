@@ -3,6 +3,7 @@ import { findPlanKeyByCaktoProductId } from "@/lib/billing/cakto";
 import { findRealisticPackageByCaktoProductId } from "@/lib/billing/realisticPackages";
 import { CaktoApiError, getCaktoOrder, isCaktoApiConfigured, type CaktoOrder } from "@/lib/billing/caktoApi";
 import type { PlanKey } from "@/lib/billing/plans";
+import { mirrorActivation, mirrorDeactivation } from "@/lib/billing/caktoForward";
 import { recordUnmatchedPayment } from "@/lib/billing/unmatchedPayments";
 import { cancelRecoveryEmails, scheduleRecoveryEmail } from "@/lib/billing/pixRecovery";
 import type { createServiceRoleClient } from "@/utils/supabase/service-role";
@@ -247,6 +248,9 @@ async function activate(
   });
   if (error) throw new Error(`apply_subscription_plan (${event}) falhou: ${error.message}`);
 
+  // Cliente que comprou com este e-mail mas usa o app com outra conta: renova lá também.
+  await mirrorActivation(supabase, userId, plan, periodEnd);
+
   return { status: "processed" };
 }
 
@@ -423,6 +427,7 @@ async function deactivate(
 
   // Créditos só são zerados se a remoção do plano de fato aconteceu.
   if (isRefund && affected) await zeroLegacyCredits(supabase, userId);
+  if (affected) await mirrorDeactivation(supabase, userId);
 
   return affected ? { status: "processed" } : { status: "processed", message: "nenhuma assinatura Cakto ativa" };
 }

@@ -1,9 +1,9 @@
 import "server-only";
 import type { Script } from "@/lib/ai/script";
-import { synthesizeNarration } from "@/lib/ai/narration";
+import { synthesizeNarrationWithWords } from "@/lib/ai/narration";
 import { generateSceneImage } from "@/lib/ai/image";
-import type { CaptionState, Transcript } from "@/lib/ai/captions";
-import { CAPTION_BATCH_SIZE, measureAudioSeconds, transcribeScenesBatch } from "@/lib/video/audioBatch";
+import type { CaptionState } from "@/lib/ai/captions";
+import { measureAudioSeconds, SceneCaptionCollector } from "@/lib/video/audioBatch";
 import type { RenderScene } from "@/lib/video/render";
 import type { ReportProgress } from "@/lib/video/generateAssets";
 
@@ -14,10 +14,9 @@ import type { ReportProgress } from "@/lib/video/generateAssets";
 // imagem (fal.ai, provedor sem esse limite) continua em paralelo entre todas
 // as cenas, pra não perder velocidade à toa nessa etapa.
 //
-// A transcrição (Groq, para a legenda) também não espera mais em fila: a da
-// cena N roda enquanto a narração da cena N+1 é gerada. Antes cada cena
-// esperava a própria transcrição antes de começar a próxima narração — num
-// vídeo de 60s (8 cenas) isso era tempo morto somado ao limite de 300s.
+// A legenda vem da própria ElevenLabs: a narração de cada cena já chega com o tempo de cada
+// palavra (endpoint "with-timestamps"), sem chamar o Groq. O Groq só entra como reserva, se a
+// ElevenLabs não devolver os tempos (ver SceneCaptionCollector).
 //
 // Usada pelos 3 fluxos que geram vídeo (série, manual, retry) — extraído pra
 // não repetir esta mesma lógica 3 vezes e arriscar ela divergir entre eles.
@@ -27,8 +26,8 @@ export async function buildRenderScenes(
   visualStyle: string,
   language: "pt" | "en" | "es" = "pt",
   report?: ReportProgress,
-  // Legenda: desligada = não chama a Groq; `captionState` recebe a falha se a
-  // Groq não responder (o vídeo segue sem legenda — ver transcribeResilient).
+  // Legenda: desligada = não usa os tempos nem chama a Groq; `captionState` recebe a falha se a
+  // reserva (Groq) não responder (o vídeo segue sem legenda — ver transcribeResilient).
   captions: { enabled?: boolean; state?: CaptionState; context?: string } = {},
 ): Promise<RenderScene[]> {
   const total = script.scenes.length;
@@ -55,32 +54,19 @@ export async function buildRenderScenes(
   );
 
   const audios: Buffer[] = [];
-  const durations: number[] = [];
-  // Legendas: 1 transcrição por lote de 6 cenas (e não por cena), disparada assim
-  // que o lote fica pronto — roda enquanto a narração do próximo lote é gerada.
-  const batchPromises: Promise<Transcript[]>[] = [];
-  let batchStart = 0;
-  const flushBatch = (end: number) => {
-    const from = batchStart;
-    batchStart = end;
-    batchPromises.push(
-      track(transcribeScenesBatch(audios.slice(from, end), durations.slice(from, end), language, captions)),
-    );
-  };
+  const collector = new SceneCaptionCollector(language, captions, track);
   for (let i = 0; i < total; i++) {
     if (firstError) throw firstError;
     await report?.("voz", i + 1, total);
-    const audio = await synthesizeNarration(script.scenes[i].narration, voice);
+    const { audio, words } = await synthesizeNarrationWithWords(script.scenes[i].narration, voice);
     audios.push(audio);
-    durations.push(await measureAudioSeconds(audio));
-    if (audios.length - batchStart >= CAPTION_BATCH_SIZE) flushBatch(audios.length);
+    collector.add(audio, await measureAudioSeconds(audio), words);
   }
-  if (audios.length > batchStart) flushBatch(audios.length);
 
   if (imagesDone < total) await report?.("imagens", imagesDone, total);
   const [images, transcripts] = await Promise.all([
     Promise.all(imagePromises),
-    Promise.all(batchPromises).then((b) => b.flat()),
+    collector.all(),
   ]);
 
   // Meta: cada imagem fica 3-4s na tela. Só avisa (não falha) se o modelo

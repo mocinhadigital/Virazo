@@ -36,7 +36,8 @@ const MIN_INTERVAL_MS = 3300;
 // esperar aqui: o erro sobe com retryAfterMs e quem chamou decide (ver
 // transcribeResilient, que entrega o vídeo sem legenda).
 const MAX_429_WAIT_MS = 20_000;
-export const LONG_LIMIT_MS = 60_000;
+// Espera pedida pela Groq acima disto (limite da hora/do dia) não vale a pena aguardar dentro do vídeo.
+export const LONG_LIMIT_MS = 120_000;
 let nextSlotAt = 0;
 
 // Só para testes automatizados: pula a fila de horários e as folgas aleatórias,
@@ -154,10 +155,12 @@ export async function transcribeForCaptions(
 export type CaptionState = { failed: boolean; reason: string | null };
 
 // Esperas entre as tentativas quando a Groq falha por limite ou instabilidade.
-export const CAPTION_RETRY_DELAYS_MS = [5_000, 10_000, 20_000, 30_000];
+// A Groq agora é só RESERVA (a legenda normal vem da ElevenLabs): se der 429, espera e tenta de novo
+// por mais tempo antes de desistir e entregar o vídeo sem legenda (último recurso).
+export const CAPTION_RETRY_DELAYS_MS = [5_000, 10_000, 20_000, 30_000, 30_000, 30_000];
 // Teto de tempo gasto tentando (as esperas + as chamadas), para não estourar o
 // prazo da geração do vídeo.
-const CAPTION_RETRY_MAX_TOTAL_MS = 110_000;
+const CAPTION_RETRY_MAX_TOTAL_MS = 150_000;
 
 type ErrorKind = "retryable" | "long_limit" | "fatal";
 

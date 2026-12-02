@@ -1,6 +1,6 @@
 import "server-only";
 import { createHash } from "node:crypto";
-import { synthesizeNarration } from "@/lib/ai/narration";
+import { synthesizeNarrationWithWords } from "@/lib/ai/narration";
 import { applyCaptionFailureNoCharge, transcribeResilient, type CaptionState } from "@/lib/ai/captions";
 import { measureAudioSeconds } from "@/lib/video/audioBatch";
 import { loadBackgroundMusic } from "@/lib/video/music";
@@ -105,7 +105,7 @@ async function submitScene(video: RealisticVideoRow, index: number): Promise<str
 
 // Voz de todas as cenas (uma de cada vez, por causa do limite da ElevenLabs),
 // já salva no Storage com os tempos das palavras para a legenda.
-async function narrateAll(service: ServiceClient, video: RealisticVideoRow): Promise<NarrationItem[]> {
+export async function narrateAll(service: ServiceClient, video: RealisticVideoRow): Promise<NarrationItem[]> {
   const items: NarrationItem[] = [];
   // Depois que a Groq falha de vez numa cena, as demais não repetem a espera de
   // novo (seriam minutos a mais): ficam direto sem legenda.
@@ -113,8 +113,8 @@ async function narrateAll(service: ServiceClient, video: RealisticVideoRow): Pro
   for (let i = 0; i < video.script!.scenes.length; i++) {
     // Rede da máquina/servidor pode cair por alguns segundos: refaz SÓ a voz por
     // até ~1 min (2s, 4s, 8s, 16s, 20s) antes de desistir do vídeo.
-    const audio = await retryTransient(
-      () => synthesizeNarration(video.script!.scenes[i].narration, video.voice ?? ""),
+    const { audio, words: timedWords } = await retryTransient(
+      () => synthesizeNarrationWithWords(video.script!.scenes[i].narration, video.voice ?? ""),
       6,
       2_000,
       20_000,
@@ -124,8 +124,19 @@ async function narrateAll(service: ServiceClient, video: RealisticVideoRow): Pro
     // fim). Legenda desligada: nem chama a Groq; a duração vem do próprio áudio.
     const captionState: CaptionState = { failed: false, reason: null };
     const measured = await measureAudioSeconds(audio);
-    if (video.captions_enabled && captionsDown) captionState.failed = true;
-    const transcript = video.captions_enabled && !captionsDown
+    // Normal: a ElevenLabs já devolveu o tempo de cada palavra (nenhuma chamada ao Groq). Só se não
+    // vieram os tempos é que o Groq entra, como reserva.
+    if (video.captions_enabled && !timedWords && captionsDown) captionState.failed = true;
+    const transcript = video.captions_enabled && timedWords
+      ? {
+          text: timedWords.map((w) => w.word).join(" "),
+          durationSeconds: measured,
+          words: timedWords.map((w) => {
+            const start = Math.min(measured, Math.max(0, w.start));
+            return { word: w.word, start, end: Math.min(measured, Math.max(start, w.end)) };
+          }),
+        }
+      : video.captions_enabled && !captionsDown
       ? await transcribeResilient({
           audio,
           filename: "narration.mp3",

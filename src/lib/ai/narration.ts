@@ -1,6 +1,8 @@
 import "server-only";
 import { elevenlabs } from "./elevenlabs";
 import { withElevenLabsSlot } from "./elevenlabsGate";
+import { wordsFromAlignment } from "./alignment";
+import type { WordTiming } from "./captions";
 
 // As vozes "clássicas" da ElevenLabs (Rachel, Josh, Bella, Daniel...) são da
 // Voice Library e exigem plano pago pra uso via API ("Free users cannot use
@@ -57,4 +59,34 @@ export async function synthesizeNarration(text: string, voiceName: string): Prom
     }
     return Buffer.concat(chunks);
   });
+}
+
+
+// Narração + o tempo de cada palavra (para a legenda), numa chamada só à ElevenLabs
+// ("with-timestamps"): dispensa a transcrição do Groq. Devolve `words: null` quando não foi
+// possível obter os tempos (a chamada com tempos falhou, ou o alinhamento veio inválido): nesse
+// caso o áudio vem de uma narração normal e quem chamou usa o Groq como reserva.
+export type NarrationWithWords = { audio: Buffer; words: WordTiming[] | null };
+
+export async function synthesizeNarrationWithWords(text: string, voiceName: string): Promise<NarrationWithWords> {
+  const voiceId = VOICE_IDS[voiceName] ?? VOICE_IDS.Ana;
+  try {
+    const result = await withElevenLabsSlot(`narration:${voiceName}`, async () =>
+      elevenlabs.textToSpeech.convertWithTimestamps(voiceId, {
+        text,
+        modelId: "eleven_multilingual_v2",
+      }),
+    );
+    const audio = Buffer.from(result.audioBase64, "base64");
+    if (audio.length === 0) throw new Error("A ElevenLabs devolveu áudio vazio.");
+    const words = wordsFromAlignment(result.alignment, text);
+    if (!words) console.warn("[narration] alinhamento da ElevenLabs inválido — a legenda usará o Groq como reserva.");
+    return { audio, words };
+  } catch (err) {
+    console.warn(
+      "[narration] ElevenLabs with-timestamps falhou — narração normal + Groq como reserva:",
+      err instanceof Error ? err.message : err,
+    );
+    return { audio: await synthesizeNarration(text, voiceName), words: null };
+  }
 }

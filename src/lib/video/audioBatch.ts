@@ -116,3 +116,64 @@ export async function transcribeScenesBatch(
     words: perScene[i],
   }));
 }
+
+// Legenda por cena, na ordem em que as cenas ficam prontas.
+//  - Normal: a ElevenLabs já devolveu o tempo de cada palavra junto com a narração (`words`):
+//    nenhuma chamada ao Groq.
+//  - Reserva: se a narração veio SEM os tempos (`words: null`), essa cena entra num lote e o
+//    Groq transcreve (até 6 cenas por chamada, como antes).
+//  - Legenda desligada: nem usa os tempos nem chama o Groq.
+export class SceneCaptionCollector {
+  private results: Promise<Transcript>[] = [];
+  private pending: { audio: Buffer; duration: number; resolve: (t: Transcript) => void; reject: (e: unknown) => void }[] = [];
+
+  constructor(
+    private language: "pt" | "en" | "es",
+    private opts: { enabled?: boolean; state?: CaptionState; context?: string } = {},
+    // Para o pipeline saber da primeira falha de uma tarefa paralela.
+    private track: <T>(p: Promise<T>) => Promise<T> = (p) => p,
+  ) {}
+
+  add(audio: Buffer, durationSeconds: number, words: WordTiming[] | null): void {
+    if (this.opts.enabled === false) {
+      this.results.push(Promise.resolve({ text: "", durationSeconds, words: [] }));
+      return;
+    }
+    if (words) {
+      const clamped = words.map((w) => {
+        const start = Math.min(durationSeconds, Math.max(0, w.start));
+        return { word: w.word, start, end: Math.min(durationSeconds, Math.max(start, w.end)) };
+      });
+      this.results.push(Promise.resolve({ text: clamped.map((w) => w.word).join(" "), durationSeconds, words: clamped }));
+      return;
+    }
+    const result = new Promise<Transcript>((resolve, reject) => {
+      this.pending.push({ audio, duration: durationSeconds, resolve, reject: (e) => reject(e) });
+    });
+    result.catch(() => undefined); // o erro sobe em all(); aqui só evita aviso de "rejeição sem tratamento"
+    this.results.push(result);
+    if (this.pending.length >= CAPTION_BATCH_SIZE) this.flushPending();
+  }
+
+  private flushPending(): void {
+    const batch = this.pending;
+    this.pending = [];
+    if (batch.length === 0) return;
+    this.track(
+      transcribeScenesBatch(
+        batch.map((b) => b.audio),
+        batch.map((b) => b.duration),
+        this.language,
+        this.opts,
+      ),
+    ).then(
+      (transcripts) => batch.forEach((b, i) => b.resolve(transcripts[i])),
+      (err) => batch.forEach((b) => b.reject(err)),
+    );
+  }
+
+  all(): Promise<Transcript[]> {
+    this.flushPending();
+    return Promise.all(this.results);
+  }
+}

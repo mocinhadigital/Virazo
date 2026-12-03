@@ -3,7 +3,7 @@
 import { useEffect, useRef } from "react";
 import { usePathname } from "next/navigation";
 import Script from "next/script";
-import { META_PIXEL_ID, trackPixel } from "@/lib/meta/pixel";
+import { META_PIXEL_IDS, trackPixel } from "@/lib/meta/pixel";
 
 // ÚNICA instalação do Meta Pixel do projeto. Montado uma vez em
 // src/app/layout.tsx — NÃO duplicar este componente em outro layout/página
@@ -28,7 +28,7 @@ export default function MetaPixel() {
   const lastTrackedPath = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!META_PIXEL_ID) return;
+    if (META_PIXEL_IDS.length === 0) return;
 
     // Primeira execução: o PageView desta rota já saiu pelo snippet inline.
     // Só memoriza qual é a rota atual, sem disparar nada.
@@ -45,7 +45,7 @@ export default function MetaPixel() {
     trackPixel("PageView");
   }, [pathname]);
 
-  if (!META_PIXEL_ID) return null;
+  if (META_PIXEL_IDS.length === 0) return null;
 
   return (
     <>
@@ -58,18 +58,21 @@ n.queue=[];t=b.createElement(e);t.async=!0;
 t.src=v;s=b.getElementsByTagName(e)[0];
 s.parentNode.insertBefore(t,s)}(window,document,'script',
 'https://connect.facebook.net/en_US/fbevents.js');
-fbq('init', ${JSON.stringify(META_PIXEL_ID)});
+${META_PIXEL_IDS.map((id) => `fbq('init', ${JSON.stringify(id)});`).join(" ")}
 fbq('track', 'PageView');`}
       </Script>
       <noscript>
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img
-          height="1"
-          width="1"
-          style={{ display: "none" }}
-          alt=""
-          src={`https://www.facebook.com/tr?id=${META_PIXEL_ID}&ev=PageView&noscript=1`}
-        />
+        {META_PIXEL_IDS.map((id) => (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            key={id}
+            height="1"
+            width="1"
+            style={{ display: "none" }}
+            alt=""
+            src={`https://www.facebook.com/tr?id=${id}&ev=PageView&noscript=1`}
+          />
+        ))}
       </noscript>
     </>
   );

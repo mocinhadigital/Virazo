@@ -9,6 +9,13 @@
 // fluxo de produto (cadastro, checkout).
 
 export const META_PIXEL_ID = process.env.NEXT_PUBLIC_META_PIXEL_ID;
+// Segundo pixel (opcional). O `fbq('track', ...)` da Meta envia cada evento para TODOS os pixels
+// iniciados na página — por isso nenhum ponto de disparo (cadastro, InitiateCheckout, Purchase)
+// precisa mudar: basta iniciar os dois IDs em MetaPixel.tsx. A Conversions API (servidor) continua
+// só com o pixel principal.
+export const META_PIXEL_ID_2 = process.env.NEXT_PUBLIC_META_PIXEL_ID_2;
+// Todos os pixels ativos, sem vazios nem repetidos.
+export const META_PIXEL_IDS: string[] = [...new Set([META_PIXEL_ID, META_PIXEL_ID_2].map((id) => id?.trim()).filter((id): id is string => !!id))];
 
 export type PixelParams = Record<string, string | number | boolean | undefined>;
 

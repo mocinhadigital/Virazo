@@ -4,6 +4,7 @@ import { PLANS, type PlanKey } from "@/lib/billing/plans";
 import { getCaktoOrder, isCaktoApiConfigured } from "@/lib/billing/caktoApi";
 import { findRealisticPackageByCaktoProductId } from "@/lib/billing/realisticPackages";
 import { REALISTIC_PACKAGES } from "@/lib/realistic/constants";
+import { isUnsubscribed, unsubscribeFooter, unsubscribeHeaders } from "@/lib/billing/recoveryUnsub";
 import type { createServiceRoleClient } from "@/utils/supabase/service-role";
 
 // E-mail de recuperação: quem gera o Pix e não paga recebe, 15 minutos depois,
@@ -45,7 +46,7 @@ const REALISTIC_CHECKOUT_ENV = {
 
 const str = (v: unknown): string | undefined => (typeof v === "string" && v.trim() ? v.trim() : undefined);
 
-function config(): { apiKey: string; from: string; replyTo?: string } | null {
+export function config(): { apiKey: string; from: string; replyTo?: string } | null {
   if (process.env.RECOVERY_EMAIL_ENABLED?.trim().toLowerCase() !== "true") return null;
   const apiKey = process.env.RESEND_API_KEY?.trim();
   const from = process.env.RECOVERY_EMAIL_FROM?.trim();
@@ -53,7 +54,7 @@ function config(): { apiKey: string; from: string; replyTo?: string } | null {
   return { apiKey, from, replyTo: process.env.RECOVERY_EMAIL_REPLY_TO?.trim() || undefined };
 }
 
-function checkoutLink(raw: string | undefined, email: string, name?: string): string | null {
+export function checkoutLink(raw: string | undefined, email: string, name?: string, campaign = "recuperacao_pix"): string | null {
   if (!raw) return null;
   try {
     const url = new URL(raw);
@@ -61,7 +62,7 @@ function checkoutLink(raw: string | undefined, email: string, name?: string): st
     url.searchParams.set("confirmEmail", email);
     if (name) url.searchParams.set("name", name);
     url.searchParams.set("utm_source", "email");
-    url.searchParams.set("utm_campaign", "recuperacao_pix");
+    url.searchParams.set("utm_campaign", campaign);
     return url.toString().replace(/\+/g, "%20");
   } catch {
     return null;
@@ -70,7 +71,7 @@ function checkoutLink(raw: string | undefined, email: string, name?: string): st
 
 // Só texto, como se tivesse sido digitado: sem HTML, botão ou imagem, para
 // ter mais chance de cair na aba Principal do Gmail (e não em Promoções).
-export function buildRecoveryEmail(firstName: string | null, product: string, link: string): string {
+export function buildRecoveryEmail(firstName: string | null, product: string, link: string, footer?: string): string {
   const greeting = firstName ? `Oi, ${firstName}! Tudo bem?` : "Oi! Tudo bem?";
   return [
     greeting,
@@ -78,6 +79,7 @@ export function buildRecoveryEmail(firstName: string | null, product: string, li
     `Se quiser terminar, é só usar este link: ${link}`,
     "Qualquer dúvida, é só responder este e-mail.",
     "Andreia / Equipe Virazo",
+    ...(footer ? [footer] : []),
   ].join("\n\n");
 }
 
@@ -221,6 +223,7 @@ export type RecoveryDeps = {
     subject: string;
     text: string;
     idempotencyKey: string;
+    headers?: Record<string, string>;
   }) => Promise<{ id?: string; error?: string }>;
 };
 
@@ -232,6 +235,9 @@ export async function recoveryBlockReason(
   deps: Pick<RecoveryDeps, "fetchOrder">,
 ): Promise<string | null> {
   const email = row.email.toLowerCase();
+
+  // 0) Pediu para sair da lista?
+  if (await isUnsubscribed(supabase, email)) return "pediu para sair da lista";
 
   // 1) O aviso de pagamento DESTE pedido já chegou?
   const { data: orderEvents } = await supabase
@@ -278,7 +284,7 @@ export async function recoveryBlockReason(
   return null;
 }
 
-async function sendViaResend(
+export async function sendViaResend(
   cfg: { apiKey: string; from: string; replyTo?: string },
   args: Parameters<RecoveryDeps["sendEmail"]>[0],
 ): Promise<{ id?: string; error?: string }> {
@@ -295,6 +301,7 @@ async function sendViaResend(
       ...(cfg.replyTo ? { reply_to: cfg.replyTo } : {}),
       subject: args.subject,
       text: args.text,
+      ...(args.headers ? { headers: args.headers } : {}),
     }),
     signal: AbortSignal.timeout(RESEND_TIMEOUT_MS),
   });
@@ -380,12 +387,13 @@ export async function sendDueRecoveryEmails(supabase: Supabase, deps?: RecoveryD
         continue;
       }
       const firstName = row.customer_name ? row.customer_name.split(/\s+/)[0] : null;
-      const text = buildRecoveryEmail(firstName, row.product_label ?? "", link);
+      const text = buildRecoveryEmail(firstName, row.product_label ?? "", link, unsubscribeFooter(row.email));
       const result = await effective.sendEmail({
         to: row.email,
         subject: "Seu Pix do Virazo",
         text,
         idempotencyKey: `pix-recovery-${row.order_id}`,
+        headers: unsubscribeHeaders(row.email),
       });
       if (result.id) {
         await finish("sent", null, { resend_id: result.id });

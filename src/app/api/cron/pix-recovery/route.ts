@@ -2,6 +2,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import { createServiceRoleClient } from "@/utils/supabase/service-role";
 import { sendDueRecoveryEmails } from "@/lib/billing/pixRecovery";
+import { runRecoverySequence } from "@/lib/billing/recoverySequence";
 
 // Envia os e-mails de recuperação de Pix que já passaram do horário (15 min),
 // conferindo de novo, na hora, se o pedido/e-mail já pagou. Chamada a cada
@@ -24,9 +25,18 @@ export async function GET(request: Request) {
   }
 
   try {
-    const summary = await sendDueRecoveryEmails(createServiceRoleClient());
+    const supabase = createServiceRoleClient();
+    const summary = await sendDueRecoveryEmails(supabase);
     if (summary.due > 0) console.log("[cron/pix-recovery] resumo:", JSON.stringify(summary));
-    return NextResponse.json(summary);
+    // Sequência de recuperação (só com RECOVERY_SEQUENCE_ENABLED=true). Nunca derruba o e-mail do Pix.
+    const sequence = await runRecoverySequence(supabase).catch((err) => {
+      console.error("[cron/pix-recovery] sequência falhou:", err);
+      return null;
+    });
+    if (sequence && (sequence.sent > 0 || sequence.enrolled > 0 || sequence.stopped > 0)) {
+      console.log("[cron/pix-recovery] sequência:", JSON.stringify(sequence));
+    }
+    return NextResponse.json({ ...summary, sequence });
   } catch (err) {
     console.error("[cron/pix-recovery] falhou:", err);
     return NextResponse.json({ error: "Falha no envio dos e-mails de recuperação." }, { status: 500 });

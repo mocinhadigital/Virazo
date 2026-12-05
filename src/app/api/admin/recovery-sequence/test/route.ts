@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { getAdminUserId } from "@/lib/admin/requireAdmin";
 import { config, sendViaResend } from "@/lib/billing/pixRecovery";
 import { buildSequenceEmail, type Stage } from "@/lib/billing/recoverySequence";
-import { SITE_URL, unsubscribeFooter, unsubscribeHeaders } from "@/lib/billing/recoveryUnsub";
+import { SITE_URL, unsubscribeHeaders, unsubscribeUrl } from "@/lib/billing/recoveryUnsub";
 
 // Envia os e-mails de TESTE da sequência (um de cada passo) para o e-mail do dono. Só para quem
 // está em admin_users, e só para o endereço de respostas configurado (RECOVERY_EMAIL_REPLY_TO) —
@@ -34,12 +34,13 @@ export async function GET() {
       stage: p.stage,
       firstName: "Maria",
       link: p.stage === "signup" ? `${SITE_URL}/planos` : "https://pay.cakto.com.br/exemplo-de-link-do-checkout",
-      footer: unsubscribeFooter(to),
+      unsubscribeHref: unsubscribeUrl(to),
     });
     const r = await sendViaResend(cfg, {
       to,
       subject: `[TESTE ${p.label}] ${mail.subject}`,
       text: mail.text,
+      html: mail.html,
       idempotencyKey: `recovery-seq-test-${Date.now()}-${p.label}`,
       headers: unsubscribeHeaders(to),
     });

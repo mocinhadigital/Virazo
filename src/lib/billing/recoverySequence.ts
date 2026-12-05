@@ -4,7 +4,8 @@ import type { PlanKey } from "@/lib/billing/plans";
 import { getCaktoOrder, isCaktoApiConfigured, listCustomerOrders } from "@/lib/billing/caktoApi";
 import { checkoutLink, config, recoveryBlockReason, sendViaResend } from "@/lib/billing/pixRecovery";
 import { loadRecentlyContacted, hashEmail } from "@/lib/billing/recoveryContacts";
-import { SITE_URL, isUnsubscribed, unsubscribeFooter, unsubscribeHeaders } from "@/lib/billing/recoveryUnsub";
+import { SITE_URL, isUnsubscribed, unsubscribeHeaders, unsubscribeUrl } from "@/lib/billing/recoveryUnsub";
+import { renderHtml, renderText, type Link, type Paragraph } from "@/lib/billing/emailHtml";
 import { isOwnerEmail } from "@/lib/analytics/visitRules";
 import type { createServiceRoleClient } from "@/utils/supabase/service-role";
 
@@ -100,19 +101,32 @@ export function decideStep(args: {
 // ---------------------------------------------------------------------------
 // Textos
 // ---------------------------------------------------------------------------
-export type SequenceMail = { subject: string; text: string };
+export type SequenceMail = { subject: string; text: string; html: string };
+
+const TIKTOK_URL = "https://www.tiktok.com/@virazo.app";
 
 export function buildSequenceEmail(args: {
   step: number;
   stage: Stage;
   firstName: string | null;
+  // Endereço do checkout (ou de /planos). O texto clicável é "Continuar minha assinatura"
+  // (ou "Escolher meu plano" para quem só se cadastrou); na versão só-texto vai o endereço.
   link: string;
-  footer: string;
+  // Endereço de "sair da lista" (vira o texto clicável "Sair da lista").
+  unsubscribeHref: string;
 }): SequenceMail {
-  const { step, stage, link, footer } = args;
+  const { step, stage } = args;
   const hello = args.firstName ? `Oi, ${args.firstName}!` : "Oi!";
   const sign = "Andreia / Equipe Virazo";
-  const join = (parts: string[]) => [...parts, footer].join("\n\n");
+  const cta: Link = { href: args.link, label: stage === "signup" ? "Escolher meu plano" : "Continuar minha assinatura" };
+  const footer: Paragraph = [
+    "Não quer mais receber? ",
+    { href: args.unsubscribeHref, label: "Sair da lista", plain: `Sair da lista: ${args.unsubscribeHref}` },
+  ];
+  const make = (subject: string, paragraphs: Paragraph[]): SequenceMail => {
+    const all = [...paragraphs, footer];
+    return { subject, text: renderText(all), html: renderHtml(all) };
+  };
 
   switch (step) {
     case 1: {
@@ -120,57 +134,48 @@ export function buildSequenceEmail(args: {
         stage === "signup"
           ? "Vi que você criou sua conta no Virazo, mas ainda não escolheu um plano."
           : "Vi que você começou a assinar o Virazo, mas não terminou.";
-      return {
-        subject: "Ficou alguma dúvida?",
-        text: join([
-          `${hello} Tudo bem?`,
-          `${opening} Ficou alguma dúvida? Pode me responder este e-mail que eu leio.`,
-          `O Virazo cria vídeos curtos para você: roteiro, imagens feitas por inteligência artificial, com movimento, narração e legenda. Se quiser continuar de onde parou: ${link}`,
-          sign,
-        ]),
-      };
+      return make("Ficou alguma dúvida?", [
+        [`${hello} Tudo bem?`],
+        [`${opening} Ficou alguma dúvida? Pode me responder este e-mail que eu leio.`],
+        [
+          "O Virazo cria vídeos curtos para você: roteiro, imagens feitas por inteligência artificial, com movimento, narração e legenda. Se quiser continuar de onde parou: ",
+          cta,
+        ],
+        [sign],
+      ]);
     }
     case 2:
-      return {
-        subject: "Veja como fica um vídeo pronto",
-        text: join([
-          hello,
-          "Se você ainda está pensando, vale ver o resultado antes de decidir. Veja vídeos feitos com o Virazo no nosso TikTok: https://www.tiktok.com/@virazo.app",
-          "São vídeos com imagens criadas por IA (não são filmagens reais), com movimento, narração e legenda, no formato de vídeo curto vertical.",
-          `Se gostar do que viu, é só terminar por aqui: ${link}`,
-          sign,
-        ]),
-      };
+      return make("Veja como fica um vídeo pronto", [
+        [hello],
+        [
+          "Se você ainda está pensando, vale ver o resultado antes de decidir. Veja vídeos feitos com o Virazo no nosso TikTok: ",
+          { href: TIKTOK_URL, label: TIKTOK_URL },
+        ],
+        ["São vídeos com imagens criadas por IA (não são filmagens reais), com movimento, narração e legenda, no formato de vídeo curto vertical."],
+        ["Se gostar do que viu, é só terminar por aqui: ", cta],
+        [sign],
+      ]);
     case 3:
-      return {
-        subject: "Você pode testar sem risco",
-        text: join([
-          hello,
-          "Uma coisa que ajuda a decidir: o Virazo tem garantia de 7 dias. Se você assinar, testar e achar que não é para você, pede o reembolso integral dentro de 7 dias da compra, sem enrolação.",
-          `Os planos começam em R$ 27 por mês. ${link}`,
-          sign,
-        ]),
-      };
+      return make("Você pode testar sem risco", [
+        [hello],
+        ["Uma coisa que ajuda a decidir: o Virazo tem garantia de 7 dias. Se você assinar, testar e achar que não é para você, pede o reembolso integral dentro de 7 dias da compra, sem enrolação."],
+        ["Os planos começam em R$ 27 por mês. ", cta],
+        [sign],
+      ]);
     case 4:
-      return {
-        subject: "Sem gravar e sem aparecer",
-        text: join([
-          hello,
-          "Muita gente me diz que o que trava é achar que dá trabalho. Com o Virazo você escolhe o assunto e o app faz o resto: escreve o roteiro, cria as imagens, coloca movimento, narração e legenda. Você não grava nada e não precisa aparecer.",
-          `Dá para começar agora: ${link}`,
-          sign,
-        ]),
-      };
+      return make("Sem gravar e sem aparecer", [
+        [hello],
+        ["Muita gente me diz que o que trava é achar que dá trabalho. Com o Virazo você escolhe o assunto e o app faz o resto: escreve o roteiro, cria as imagens, coloca movimento, narração e legenda. Você não grava nada e não precisa aparecer."],
+        ["Dá para começar agora: ", cta],
+        [sign],
+      ]);
     default:
-      return {
-        subject: "Meu último lembrete",
-        text: join([
-          hello,
-          `Esse é meu último e-mail sobre isso, não quero encher sua caixa de entrada. Se ainda fizer sentido para você, o link continua valendo: ${link}`,
-          "Lembrando que são 7 dias de garantia. Se não for o momento, tudo bem, e obrigada por ter conhecido o Virazo.",
-          sign,
-        ]),
-      };
+      return make("Meu último lembrete", [
+        [hello],
+        ["Esse é meu último e-mail sobre isso, não quero encher sua caixa de entrada. Se ainda fizer sentido para você, o link continua valendo: ", cta],
+        ["Lembrando que são 7 dias de garantia. Se não for o momento, tudo bem, e obrigada por ter conhecido o Virazo."],
+        [sign],
+      ]);
   }
 }
 
@@ -197,6 +202,7 @@ export type SequenceDeps = {
     to: string;
     subject: string;
     text: string;
+    html?: string;
     idempotencyKey: string;
     headers?: Record<string, string>;
   }) => Promise<{ id?: string; error?: string }>;
@@ -529,11 +535,12 @@ export async function runRecoverySequence(supabase: Supabase, depsOverride?: Seq
         (ctx.plan && d.checkoutUrl(ctx.plan, seq.email, ctx.name ?? undefined, campaign)) ||
         `${SITE_URL}/planos?utm_source=email&utm_campaign=${campaign}`;
       const firstName = ctx.name ? ctx.name.trim().split(/\s+/)[0] : null;
-      const mail = buildSequenceEmail({ step, stage: ctx.stage, firstName, link, footer: unsubscribeFooter(seq.email) });
+      const mail = buildSequenceEmail({ step, stage: ctx.stage, firstName, link, unsubscribeHref: unsubscribeUrl(seq.email) });
       const result = await d.sendEmail({
         to: seq.email,
         subject: mail.subject,
         text: mail.text,
+        html: mail.html,
         idempotencyKey: `recovery-seq-${seq.email}-${step}`,
         headers: unsubscribeHeaders(seq.email),
       });

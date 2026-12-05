@@ -65,11 +65,7 @@ export async function unsubscribeEmail(supabase: Supabase, email: string): Promi
     .eq("status", "active");
 }
 
-// Rodapé e cabeçalhos de todo e-mail de recuperação.
-export function unsubscribeFooter(email: string): string {
-  return `Não quer mais receber? Sair da lista: ${unsubscribeUrl(email)}`;
-}
-
+// Cabeçalhos de cancelar inscrição (o Gmail mostra o botão "Cancelar inscrição").
 export function unsubscribeHeaders(email: string): Record<string, string> {
   return {
     "List-Unsubscribe": `<${unsubscribeUrl(email)}>`,

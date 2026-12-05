@@ -4,7 +4,8 @@ import { PLANS, type PlanKey } from "@/lib/billing/plans";
 import { getCaktoOrder, isCaktoApiConfigured } from "@/lib/billing/caktoApi";
 import { findRealisticPackageByCaktoProductId } from "@/lib/billing/realisticPackages";
 import { REALISTIC_PACKAGES } from "@/lib/realistic/constants";
-import { isUnsubscribed, unsubscribeFooter, unsubscribeHeaders } from "@/lib/billing/recoveryUnsub";
+import { isUnsubscribed, unsubscribeHeaders, unsubscribeUrl } from "@/lib/billing/recoveryUnsub";
+import { renderHtml, renderText, type Paragraph } from "@/lib/billing/emailHtml";
 import type { createServiceRoleClient } from "@/utils/supabase/service-role";
 
 // E-mail de recuperação: quem gera o Pix e não paga recebe, 15 minutos depois,
@@ -71,16 +72,26 @@ export function checkoutLink(raw: string | undefined, email: string, name?: stri
 
 // Só texto, como se tivesse sido digitado: sem HTML, botão ou imagem, para
 // ter mais chance de cair na aba Principal do Gmail (e não em Promoções).
-export function buildRecoveryEmail(firstName: string | null, product: string, link: string, footer?: string): string {
+export function buildRecoveryEmail(
+  firstName: string | null,
+  product: string,
+  link: string,
+  unsubscribeHref: string,
+  linkLabel = "Continuar minha assinatura",
+): { text: string; html: string } {
   const greeting = firstName ? `Oi, ${firstName}! Tudo bem?` : "Oi! Tudo bem?";
-  return [
-    greeting,
-    `Vi que você gerou o Pix ${product}, mas o pagamento não chegou a ser concluído. Deu algum problema?`,
-    `Se quiser terminar, é só usar este link: ${link}`,
-    "Qualquer dúvida, é só responder este e-mail.",
-    "Andreia / Equipe Virazo",
-    ...(footer ? [footer] : []),
-  ].join("\n\n");
+  const paragraphs: Paragraph[] = [
+    [greeting],
+    [`Vi que você gerou o Pix ${product}, mas o pagamento não chegou a ser concluído. Deu algum problema?`],
+    ["Se quiser terminar, é só usar este link: ", { href: link, label: linkLabel }],
+    ["Qualquer dúvida, é só responder este e-mail."],
+    ["Andreia / Equipe Virazo"],
+    [
+      "Não quer mais receber? ",
+      { href: unsubscribeHref, label: "Sair da lista", plain: `Sair da lista: ${unsubscribeHref}` },
+    ],
+  ];
+  return { text: renderText(paragraphs), html: renderHtml(paragraphs) };
 }
 
 // Chamado quando chega um "pix_gerado".
@@ -222,6 +233,7 @@ export type RecoveryDeps = {
     to: string;
     subject: string;
     text: string;
+    html?: string;
     idempotencyKey: string;
     headers?: Record<string, string>;
   }) => Promise<{ id?: string; error?: string }>;
@@ -301,6 +313,7 @@ export async function sendViaResend(
       ...(cfg.replyTo ? { reply_to: cfg.replyTo } : {}),
       subject: args.subject,
       text: args.text,
+      ...(args.html ? { html: args.html } : {}),
       ...(args.headers ? { headers: args.headers } : {}),
     }),
     signal: AbortSignal.timeout(RESEND_TIMEOUT_MS),
@@ -387,11 +400,18 @@ export async function sendDueRecoveryEmails(supabase: Supabase, deps?: RecoveryD
         continue;
       }
       const firstName = row.customer_name ? row.customer_name.split(/\s+/)[0] : null;
-      const text = buildRecoveryEmail(firstName, row.product_label ?? "", link, unsubscribeFooter(row.email));
+      const mail = buildRecoveryEmail(
+        firstName,
+        row.product_label ?? "",
+        link,
+        unsubscribeUrl(row.email),
+        pack ? "Continuar minha compra" : "Continuar minha assinatura",
+      );
       const result = await effective.sendEmail({
         to: row.email,
         subject: "Seu Pix do Virazo",
-        text,
+        text: mail.text,
+        html: mail.html,
         idempotencyKey: `pix-recovery-${row.order_id}`,
         headers: unsubscribeHeaders(row.email),
       });

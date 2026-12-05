@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { createClient } from "@/utils/supabase/server";
 import { startOfDayInManaus } from "@/lib/billing/dailyLimit";
 import { getRealisticSales, type RealisticSales } from "@/lib/billing/realisticSales";
+import { getPaymentStats, type PaymentStats } from "@/lib/billing/paymentStats";
 import { formatBRL } from "@/lib/realistic/constants";
 
 // Painel "Funil de Conversão" — só para quem está em admin_users (migration
@@ -146,6 +147,14 @@ export default async function FunilPage({
     console.error("[admin/funil] vendas do Vídeo Realista falharam:", err);
   }
 
+  // Bloco "Pagamentos" (avisos da Cakto). Se falhar, o resto do painel abre igual.
+  let paymentStats: PaymentStats | null = null;
+  try {
+    paymentStats = await getPaymentStats(since);
+  } catch (err) {
+    console.error("[admin/funil] totais de pagamentos falharam:", err);
+  }
+
   const funnel = data as FunnelData;
   const hasCohort = funnel.purchased_total !== undefined;
 
@@ -258,6 +267,29 @@ export default async function FunilPage({
         </p>
       </div>
 
+      <div className={card}>
+        <p className="text-sm font-medium text-white">Pagamentos</p>
+        {paymentStats ? (
+          <>
+            <div className="mt-3 grid grid-cols-2 gap-2.5">
+              <Tile label="Pix gerados" value={paymentStats.pixGenerated} />
+              <Tile label="Pix pagos" value={paymentStats.pixPaid} tone="good" />
+              <Tile label="Cartões gerados" value={paymentStats.cardGenerated} />
+              <Tile label="Cartões pagos" value={paymentStats.cardPaid} tone="good" />
+              <Tile label="Cartões recusados" value={paymentStats.cardRefused} tone="bad" />
+              <Tile label="Carrinhos abandonados" value={paymentStats.abandoned} tone="warn" />
+            </div>
+            <p className="mt-3 text-xs leading-relaxed text-zinc-500">
+              Avisos da Cakto (planos e pacotes), por pedido. Cartões gerados = pagos + recusados (tentativas).
+              Carrinhos abandonados = pessoas que abandonaram o checkout e nunca pagaram. Renovações automáticas
+              e contas de teste ou administrador ficam de fora.
+            </p>
+          </>
+        ) : (
+          <p className="mt-1 text-xs text-zinc-500">Não foi possível carregar os pagamentos agora.</p>
+        )}
+      </div>
+
       {cakto && (
         <div className={card}>
           <p className="text-sm font-medium text-white">Dentro do checkout da Cakto</p>
@@ -363,6 +395,16 @@ export default async function FunilPage({
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+function Tile({ label, value, tone }: { label: string; value: number; tone?: "good" | "bad" | "warn" }) {
+  const color = tone === "good" ? "text-emerald-400" : tone === "bad" ? "text-red-400" : tone === "warn" ? "text-amber-400" : "text-white";
+  return (
+    <div className="rounded-xl border border-white/10 bg-white/[0.03] px-3.5 py-3">
+      <p className="text-xs text-zinc-400">{label}</p>
+      <p className={`mt-1 text-2xl font-bold ${color}`}>{value}</p>
     </div>
   );
 }

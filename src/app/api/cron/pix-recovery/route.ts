@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { createServiceRoleClient } from "@/utils/supabase/service-role";
 import { sendDueRecoveryEmails } from "@/lib/billing/pixRecovery";
 import { runRecoverySequence } from "@/lib/billing/recoverySequence";
+import { runRecoveryOneoff } from "@/lib/billing/recoveryOneoff";
 
 // Envia os e-mails de recuperação de Pix que já passaram do horário (15 min),
 // conferindo de novo, na hora, se o pedido/e-mail já pagou. Chamada a cada
@@ -36,7 +37,15 @@ export async function GET(request: Request) {
     if (sequence && (sequence.sent > 0 || sequence.enrolled > 0 || sequence.stopped > 0)) {
       console.log("[cron/pix-recovery] sequência:", JSON.stringify(sequence));
     }
-    return NextResponse.json({ ...summary, sequence });
+    // Envio único para carrinhos abandonados antigos (só com RECOVERY_ONEOFF_ENABLED=true).
+    const oneoff = await runRecoveryOneoff(supabase).catch((err) => {
+      console.error("[cron/pix-recovery] envio único falhou:", err);
+      return null;
+    });
+    if (oneoff && (oneoff.sent > 0 || oneoff.listed > 0 || oneoff.skipped > 0)) {
+      console.log("[cron/pix-recovery] envio único:", JSON.stringify(oneoff));
+    }
+    return NextResponse.json({ ...summary, sequence, oneoff });
   } catch (err) {
     console.error("[cron/pix-recovery] falhou:", err);
     return NextResponse.json({ error: "Falha no envio dos e-mails de recuperação." }, { status: 500 });

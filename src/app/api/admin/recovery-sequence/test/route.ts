@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getAdminUserId } from "@/lib/admin/requireAdmin";
 import { config, sendViaResend } from "@/lib/billing/pixRecovery";
 import { buildSequenceEmail, type Stage } from "@/lib/billing/recoverySequence";
+import { buildOneoffEmail } from "@/lib/billing/recoveryOneoff";
 import { SITE_URL, unsubscribeHeaders, unsubscribeUrl } from "@/lib/billing/recoveryUnsub";
 
 // Envia os e-mails de TESTE da sequência (um de cada passo) para o e-mail do dono. Só para quem
@@ -10,8 +11,10 @@ import { SITE_URL, unsubscribeHeaders, unsubscribeUrl } from "@/lib/billing/reco
 export const runtime = "nodejs";
 export const maxDuration = 60;
 
-export async function GET() {
+export async function GET(request: Request) {
   if (!(await getAdminUserId())) return NextResponse.json({ error: "Não encontrada." }, { status: 404 });
+  // ?apenas=unico manda só o e-mail do envio único (os outros 6 não).
+  const onlyOneoff = new URL(request.url).searchParams.get("apenas") === "unico";
 
   const cfg = config();
   if (!cfg) return NextResponse.json({ error: "E-mail de recuperação não está configurado (RECOVERY_EMAIL_ENABLED, RESEND_API_KEY, RECOVERY_EMAIL_FROM)." }, { status: 503 });
@@ -28,7 +31,7 @@ export async function GET() {
     { step: 5, stage: "checkout", label: "5" },
   ];
   const results: { label: string; ok: boolean; error?: string }[] = [];
-  for (const p of plan) {
+  for (const p of onlyOneoff ? [] : plan) {
     const mail = buildSequenceEmail({
       step: p.step,
       stage: p.stage,
@@ -46,5 +49,21 @@ export async function GET() {
     });
     results.push({ label: p.label, ok: !!r.id, error: r.error });
   }
+  // Envio único (carrinhos abandonados antigos).
+  const one = buildOneoffEmail({
+    firstName: "Maria",
+    link: "https://pay.cakto.com.br/exemplo-de-link-do-checkout",
+    linkLabel: "Continuar minha assinatura",
+    unsubscribeHref: unsubscribeUrl(to),
+  });
+  const r1 = await sendViaResend(cfg, {
+    to,
+    subject: `[TESTE envio único] ${one.subject}`,
+    text: one.text,
+    html: one.html,
+    idempotencyKey: `recovery-oneoff-test-${Date.now()}`,
+    headers: unsubscribeHeaders(to),
+  });
+  results.push({ label: "envio único", ok: !!r1.id, error: r1.error });
   return NextResponse.json({ enviadosPara: to, results });
 }

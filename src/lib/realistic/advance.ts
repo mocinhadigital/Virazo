@@ -63,6 +63,45 @@ export async function triggerAdvance(origin: string, videoId: string): Promise<v
   }
 }
 
+// Rede de segurança chamada pelo agendador (a cada poucos minutos): vídeo realista que ficou
+// "Processando" sem ninguém tocando (a função que o tocava foi encerrada à força pela Vercel antes
+// de passar o bastão, e o cliente não está com a tela aberta para retomar) é retomado daqui.
+// Retomar NÃO gera nada de novo: advanceRealisticVideo continua de onde parou — clipes já prontos
+// (fal_jobs "done"), pedidos ainda na fila do fal.ai (mesmo requestId) e a voz já salva são
+// reaproveitados, então a fal.ai não cobra duas vezes. Só pega vídeo que já tem roteiro e imagens
+// (os que ainda estão na etapa de roteiro/imagens são tocados pela própria requisição) e que ainda
+// não passou do prazo de 25 minutos (esse o banco expira e devolve o crédito).
+// Barato de propósito: 1 consulta leve; só chama /advance (outra invocação) quando há vídeo parado.
+const RESUME_MAX_PER_RUN = 5;
+export async function resumeStalledRealisticVideos(service: ServiceClient, origin: string): Promise<number> {
+  try {
+    const staleIso = new Date(Date.now() - STAGE_LOCK_STALE_MS).toISOString();
+    const lockNullGraceIso = new Date(Date.now() - 60_000).toISOString();
+    const expireIso = new Date(Date.now() - 25 * 60_000).toISOString();
+    const { data, error } = await service
+      .from("realistic_videos")
+      .select("id")
+      .eq("status", "Processando")
+      .not("script", "is", null)
+      .not("scene_images", "is", null)
+      .gt("reserved_at", expireIso)
+      .or(`stage_lock_at.lt.${staleIso},and(stage_lock_at.is.null,reserved_at.lt.${lockNullGraceIso})`)
+      .order("reserved_at", { ascending: true })
+      .limit(RESUME_MAX_PER_RUN);
+    if (error) {
+      console.error("[realistic/resume] consulta falhou:", error.message);
+      return 0;
+    }
+    const ids = (data ?? []).map((r: { id: string }) => r.id);
+    await Promise.all(ids.map((id) => triggerAdvance(origin, id)));
+    if (ids.length > 0) console.warn(`[realistic/resume] retomando ${ids.length} vídeo(s) parado(s):`, ids.join(","));
+    return ids.length;
+  } catch (err) {
+    console.error("[realistic/resume] falha inesperada (ignorada):", err);
+    return 0;
+  }
+}
+
 export function isStalled(row: Pick<RealisticVideoRow, "status" | "stage_lock_at">): boolean {
   if (row.status !== "Processando") return false;
   if (!row.stage_lock_at) return true;

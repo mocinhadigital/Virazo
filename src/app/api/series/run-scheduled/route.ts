@@ -6,6 +6,7 @@ import { checkConcurrencyLimit, runSeriesGeneration } from "@/lib/series/generat
 import { checkGenerationGate } from "@/lib/series/gate";
 import { GENERATION_TIME_BUDGET_MS } from "@/lib/video/generateAssets";
 import { runRealisticSeriesGeneration } from "@/lib/realistic/pipeline";
+import { resumeStalledRealisticVideos } from "@/lib/realistic/advance";
 
 // Agendador das séries, chamado a cada poucos minutos pelo Vercel Cron (vercel.json).
 // A Vercel manda `Authorization: Bearer <CRON_SECRET>` (GET). Também aceita POST com o
@@ -59,8 +60,12 @@ async function handle(request: Request) {
   if (!isAuthorized(request)) {
     return NextResponse.json({ error: "Não autorizado." }, { status: 401 });
   }
+  // Retoma vídeos realistas que ficaram parados (vale mesmo com o agendador de séries desligado:
+  // episódio gerado à mão também pode travar). Nunca lança.
+  const resumed = await resumeStalledRealisticVideos(createServiceRoleClient(), new URL(request.url).origin);
+
   if (process.env.SERIES_SCHEDULER_ENABLED?.trim().toLowerCase() !== "true") {
-    return NextResponse.json({ skipped: "Agendador de séries desligado (SERIES_SCHEDULER_ENABLED)." });
+    return NextResponse.json({ skipped: "Agendador de séries desligado (SERIES_SCHEDULER_ENABLED).", resumedRealistic: resumed });
   }
 
   const url = new URL(request.url);

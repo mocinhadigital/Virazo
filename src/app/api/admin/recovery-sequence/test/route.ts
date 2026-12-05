@@ -36,7 +36,8 @@ export async function GET(request: Request) {
       step: p.step,
       stage: p.stage,
       firstName: "Maria",
-      link: p.stage === "signup" ? `${SITE_URL}/planos` : "https://pay.cakto.com.br/exemplo-de-link-do-checkout",
+      // Só teste: aponta para a página de planos (que existe), nunca para um endereço de exemplo.
+      link: `${SITE_URL}/planos`,
       unsubscribeHref: unsubscribeUrl(to),
     });
     const r = await sendViaResend(cfg, {
@@ -52,7 +53,7 @@ export async function GET(request: Request) {
   // Envio único (carrinhos abandonados antigos).
   const one = buildOneoffEmail({
     firstName: "Maria",
-    link: "https://pay.cakto.com.br/exemplo-de-link-do-checkout",
+    link: `${SITE_URL}/planos`,
     linkLabel: "Continuar minha assinatura",
     unsubscribeHref: unsubscribeUrl(to),
   });

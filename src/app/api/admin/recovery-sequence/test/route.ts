@@ -5,13 +5,39 @@ import { buildSequenceEmail } from "@/lib/billing/recoveryMails";
 import { buildOneoffEmail } from "@/lib/billing/recoveryOneoff";
 import { SITE_URL, unsubscribeHeaders, unsubscribeUrl } from "@/lib/billing/recoveryUnsub";
 
-// Envia os e-mails de TESTE da sequência (os 8) para o e-mail do dono. Só para quem
+// Envia os e-mails de TESTE da sequência (os 8) para o e-mail do dono, só quando o botão da página é clicado (POST). Só para quem
 // está em admin_users, e só para o endereço de respostas configurado (RECOVERY_EMAIL_REPLY_TO) —
 // nunca para um endereço escolhido na chamada. Não mexe em nenhuma sequência real.
 export const runtime = "nodejs";
 export const maxDuration = 60;
 
+// GET só mostra uma página com o botão e NÃO envia nada (abrir, atualizar ou o navegador completar o
+// endereço não dispara e-mail). O envio só acontece no POST, vindo do botão desta mesma página.
 export async function GET(request: Request) {
+  if (!(await getAdminUserId())) return NextResponse.json({ error: "Não encontrada." }, { status: 404 });
+  const search = JSON.stringify(new URL(request.url).search);
+  const html = `<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Teste dos e-mails de recuperação</title>
+<body style="font-family:Arial,sans-serif;max-width:560px;margin:40px auto;padding:0 16px;color:#222">
+<h1 style="font-size:20px">Teste dos e-mails de recuperação</h1>
+<p>Ao clicar, os 8 e-mails da sequência são enviados <b>uma vez</b> para o seu e-mail de testes, com [TESTE n] no assunto.</p>
+<button id="b" style="font-size:16px;padding:10px 18px;cursor:pointer">Enviar os testes</button>
+<pre id="r" style="white-space:pre-wrap;margin-top:20px"></pre>
+<script>
+const b=document.getElementById("b"),r=document.getElementById("r");
+b.onclick=async()=>{b.disabled=true;r.textContent="Enviando...";
+try{const x=await fetch(location.pathname+${search.replace(/</g, "\\u003c")},{method:"POST",credentials:"same-origin"});
+r.textContent=JSON.stringify(await x.json(),null,2);}catch(e){r.textContent="Falhou: "+e;}};
+</script></body></html>`;
+  return new Response(html, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
+}
+
+export async function POST(request: Request) {
+  // Só aceita o clique vindo desta mesma página (nada de outro site disparando o envio).
+  const origin = request.headers.get("origin");
+  if (!origin || new URL(origin).host !== new URL(request.url).host) {
+    return NextResponse.json({ error: "Origem não permitida." }, { status: 403 });
+  }
   if (!(await getAdminUserId())) return NextResponse.json({ error: "Não encontrada." }, { status: 404 });
   // Padrão: só os 8 e-mails da sequência. ?apenas=unico manda só o do envio único; ?com=unico manda os 8 e o único.
   const params = new URL(request.url).searchParams;

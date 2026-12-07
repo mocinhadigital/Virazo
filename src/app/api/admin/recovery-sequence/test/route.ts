@@ -1,11 +1,11 @@
 import { NextResponse } from "next/server";
 import { getAdminUserId } from "@/lib/admin/requireAdmin";
 import { config, sendViaResend } from "@/lib/billing/pixRecovery";
-import { buildSequenceEmail, type Stage } from "@/lib/billing/recoverySequence";
+import { buildSequenceEmail } from "@/lib/billing/recoveryMails";
 import { buildOneoffEmail } from "@/lib/billing/recoveryOneoff";
 import { SITE_URL, unsubscribeHeaders, unsubscribeUrl } from "@/lib/billing/recoveryUnsub";
 
-// Envia os e-mails de TESTE da sequência (um de cada passo) para o e-mail do dono. Só para quem
+// Envia os e-mails de TESTE da sequência (os 8) para o e-mail do dono. Só para quem
 // está em admin_users, e só para o endereço de respostas configurado (RECOVERY_EMAIL_REPLY_TO) —
 // nunca para um endereço escolhido na chamada. Não mexe em nenhuma sequência real.
 export const runtime = "nodejs";
@@ -13,28 +13,22 @@ export const maxDuration = 60;
 
 export async function GET(request: Request) {
   if (!(await getAdminUserId())) return NextResponse.json({ error: "Não encontrada." }, { status: 404 });
-  // ?apenas=unico manda só o e-mail do envio único (os outros 6 não).
-  const onlyOneoff = new URL(request.url).searchParams.get("apenas") === "unico";
+  // Padrão: só os 8 e-mails da sequência. ?apenas=unico manda só o do envio único; ?com=unico manda os 8 e o único.
+  const params = new URL(request.url).searchParams;
+  const onlyOneoff = params.get("apenas") === "unico";
+  const withOneoff = onlyOneoff || params.get("com") === "unico";
 
   const cfg = config();
   if (!cfg) return NextResponse.json({ error: "E-mail de recuperação não está configurado (RECOVERY_EMAIL_ENABLED, RESEND_API_KEY, RECOVERY_EMAIL_FROM)." }, { status: 503 });
   const to = cfg.replyTo;
   if (!to) return NextResponse.json({ error: "RECOVERY_EMAIL_REPLY_TO não configurado: não sei para onde mandar o teste." }, { status: 503 });
 
-  // Passo 1 nas duas versões (quem só se cadastrou / quem foi ao checkout); os outros usam o checkout.
-  const plan: { step: number; stage: Stage; label: string }[] = [
-    { step: 1, stage: "signup", label: "1a (só cadastrou)" },
-    { step: 1, stage: "checkout", label: "1b (checkout)" },
-    { step: 2, stage: "checkout", label: "2" },
-    { step: 3, stage: "checkout", label: "3" },
-    { step: 4, stage: "checkout", label: "4" },
-    { step: 5, stage: "checkout", label: "5" },
-  ];
+  // Os 8 e-mails aprovados (1-4 cadastro, 5-6 Pix, 7-8 checkout).
+  const plan = [1, 2, 3, 4, 5, 6, 7, 8].map((mail) => ({ mail, label: String(mail) }));
   const results: { label: string; ok: boolean; error?: string }[] = [];
   for (const p of onlyOneoff ? [] : plan) {
     const mail = buildSequenceEmail({
-      step: p.step,
-      stage: p.stage,
+      mail: p.mail,
       firstName: "Maria",
       // Só teste: aponta para a página de planos (que existe), nunca para um endereço de exemplo.
       link: `${SITE_URL}/planos`,
@@ -50,6 +44,7 @@ export async function GET(request: Request) {
     });
     results.push({ label: p.label, ok: !!r.id, error: r.error });
   }
+  if (!withOneoff) return NextResponse.json({ enviadosPara: to, results });
   // Envio único (carrinhos abandonados antigos).
   const one = buildOneoffEmail({
     firstName: "Maria",

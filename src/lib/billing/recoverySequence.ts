@@ -5,179 +5,54 @@ import { getCaktoOrder, isCaktoApiConfigured, listCustomerOrders } from "@/lib/b
 import { checkoutLink, config, recoveryBlockReason, sendViaResend } from "@/lib/billing/pixRecovery";
 import { loadRecentlyContacted, hashEmail } from "@/lib/billing/recoveryContacts";
 import { SITE_URL, isUnsubscribed, unsubscribeHeaders, unsubscribeUrl } from "@/lib/billing/recoveryUnsub";
-import { renderHtml, renderText, type Link, type Paragraph } from "@/lib/billing/emailHtml";
+import { buildSequenceEmail } from "@/lib/billing/recoveryMails";
+import {
+  MAILS,
+  brtDay,
+  decideNext,
+  firstNameOf,
+  inSendWindow,
+  planFromCheckoutUrl,
+  sequenceEnabled,
+  type Track,
+  type Triggers,
+} from "@/lib/billing/recoveryRules";
 import { isOwnerEmail } from "@/lib/analytics/visitRules";
 import type { createServiceRoleClient } from "@/utils/supabase/service-role";
 
-// Sequência automática de e-mails de recuperação de vendas (até 5 por pessoa):
-//   1) 15 min · dúvida   2) 2 h · exemplo   3) 1 dia · garantia   4) 2 dias · facilidade   5) 3 dias · última chamada
-// Três grupos entram nela (uma sequência por pessoa, os prazos contam do PRIMEIRO gatilho):
-//   - cadastrou e não escolheu plano;  - foi ao checkout e não pagou;  - gerou Pix e não pagou.
-// O e-mail do Pix de 15 min (pixRecovery.ts) continua como está e conta como o passo 1 de quem gerou Pix.
+// Sequência automática de e-mails de recuperação de vendas (8 e-mails em 3 trilhas):
+//   cadastrou e não assinou ........ 1) 15 min  2) 1 dia  3) 3 dias  4) 7 dias   (do cadastro)
+//   gerou Pix e não pagou .......... 5) 15 min  6) 1 dia                          (de gerar o Pix)
+//   abriu o checkout e desistiu .... 7) 1 hora  8) 1 dia                          (do aviso de abandono da Cakto)
+// Regras: a trilha mais avançada assume (Pix > checkout > cadastro) e a do cadastro retoma depois;
+// nunca 2 e-mails no mesmo dia (dia de Brasília) para a mesma pessoa; só das 8h às 22h; para na hora
+// quando a pessoa compra ou sai da lista. O e-mail 5 (Pix, 15 min) é enviado por pixRecovery.ts, que
+// segue as mesmas regras quando a sequência está ligada; aqui ele só conta como feito.
 //
-// Rodada: chamada a cada minuto por /api/cron/pix-recovery (mesmo agendador do e-mail do Pix), só com
+// Rodada: chamada a cada minuto por /api/cron/pix-recovery (agendador do Supabase), só com
 // RECOVERY_SEQUENCE_ENABLED=true. Antes de CADA envio confere de novo se a pessoa já comprou, saiu da
 // lista, é conta de administrador/teste etc. Nunca lança: nada aqui pode atrapalhar o resto do agendador.
 
 type Supabase = ReturnType<typeof createServiceRoleClient>;
 
+export type Stage = Track;
+export { buildSequenceEmail, inSendWindow, brtDay };
+export type { SequenceMail } from "@/lib/billing/recoveryMails";
+
 const MIN = 60 * 1000;
 const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
 
-// Quando cada passo vence, contado do primeiro gatilho.
-export const STEP_OFFSETS_MS = [15 * MIN, 2 * HOUR, 1 * DAY, 2 * DAY, 3 * DAY];
-export const MAX_STEPS = 5;
-// Só entra na sequência quem teve o gatilho há pouco: nada de mandar para gente antiga.
+// Só entra na sequência quem teve o gatilho há pouco: nada de mandar para gente antiga quando ligar.
 const ENROLL_WINDOW_MS = 2 * HOUR;
-// Passo muito atrasado (agendador parado) não é enviado fora de hora: é pulado.
-const MAX_LATE_MS = [12 * HOUR, 12 * HOUR, 24 * HOUR, 24 * HOUR, 24 * HOUR];
-// Intervalo mínimo entre dois e-mails da mesma pessoa.
-const MIN_GAP_MS = 60 * MIN;
-// Janela de envio: das 8h às 21h59, horário de Brasília.
-const SEND_FROM_HOUR = 8;
-const SEND_UNTIL_HOUR = 22;
+// Até onde olhar para trás em cada tipo de gatilho (o último e-mail de cada trilha + tolerância de atraso).
+const SIGNUP_LOOKBACK_MS = 9 * DAY;
+const SHORT_LOOKBACK_MS = 3 * DAY;
+const RECORDS_LOOKBACK_MS = 12 * DAY;
+// Reserva de envio parada há mais que isto (processo morreu no meio) pode ser retomada.
+const STALE_CLAIM_MS = 10 * MIN;
 const MAX_SENDS_PER_RUN = 25;
-const MAX_ROWS_PER_RUN = 100;
-
-export type Stage = "signup" | "checkout" | "pix";
-
-// ---------------------------------------------------------------------------
-// Horário de Brasília
-// ---------------------------------------------------------------------------
-const BRT = new Intl.DateTimeFormat("en-CA", {
-  timeZone: "America/Sao_Paulo",
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-  hour: "2-digit",
-  hourCycle: "h23",
-});
-
-function brtParts(date: Date): { day: string; hour: number } {
-  const p = Object.fromEntries(BRT.formatToParts(date).map((x) => [x.type, x.value]));
-  return { day: `${p.year}-${p.month}-${p.day}`, hour: Number(p.hour) };
-}
-
-export function inSendWindow(date: Date): boolean {
-  const { hour } = brtParts(date);
-  return hour >= SEND_FROM_HOUR && hour < SEND_UNTIL_HOUR;
-}
-
-export function brtDay(date: Date): string {
-  return brtParts(date).day;
-}
-
-// ---------------------------------------------------------------------------
-// Qual passo vale agora (função pura, testada à parte)
-// ---------------------------------------------------------------------------
-export type StepDecision =
-  | { kind: "none" }
-  | { kind: "send"; step: number }
-  | { kind: "skip"; step: number }
-  | { kind: "done" };
-
-export function decideStep(args: {
-  startedAt: Date;
-  stepsSent: number;
-  lastSentAt: Date | null;
-  now: Date;
-}): StepDecision {
-  const step = args.stepsSent + 1;
-  if (step > MAX_STEPS) return { kind: "done" };
-  const due = args.startedAt.getTime() + STEP_OFFSETS_MS[step - 1];
-  const now = args.now.getTime();
-  if (now < due) return { kind: "none" };
-  if (now - due > MAX_LATE_MS[step - 1]) return { kind: "skip", step };
-  if (!inSendWindow(args.now)) return { kind: "none" };
-  if (args.lastSentAt) {
-    if (now - args.lastSentAt.getTime() < MIN_GAP_MS) return { kind: "none" };
-    // Do passo 3 em diante: no máximo 1 e-mail por dia (dia de Brasília).
-    if (step >= 3 && brtDay(args.lastSentAt) === brtDay(args.now)) return { kind: "none" };
-  }
-  return { kind: "send", step };
-}
-
-// ---------------------------------------------------------------------------
-// Textos
-// ---------------------------------------------------------------------------
-export type SequenceMail = { subject: string; text: string; html: string };
-
-const TIKTOK_URL = "https://www.tiktok.com/@virazo.app";
-
-export function buildSequenceEmail(args: {
-  step: number;
-  stage: Stage;
-  firstName: string | null;
-  // Endereço do checkout (ou de /planos). O texto clicável é "Continuar minha assinatura"
-  // (ou "Escolher meu plano" para quem só se cadastrou); na versão só-texto vai o endereço.
-  link: string;
-  // Endereço de "sair da lista" (vira o texto clicável "Sair da lista").
-  unsubscribeHref: string;
-}): SequenceMail {
-  const { step, stage } = args;
-  const hello = args.firstName ? `Oi, ${args.firstName}!` : "Oi!";
-  const sign = "Andreia / Equipe Virazo";
-  const cta: Link = { href: args.link, label: stage === "signup" ? "Escolher meu plano" : "Continuar minha assinatura" };
-  const footer: Paragraph = [
-    "Não quer mais receber? ",
-    { href: args.unsubscribeHref, label: "Sair da lista", plain: `Sair da lista: ${args.unsubscribeHref}` },
-  ];
-  const make = (subject: string, paragraphs: Paragraph[]): SequenceMail => {
-    const all = [...paragraphs, footer];
-    return { subject, text: renderText(all), html: renderHtml(all) };
-  };
-
-  switch (step) {
-    case 1: {
-      const opening =
-        stage === "signup"
-          ? "Vi que você criou sua conta no Virazo, mas ainda não escolheu um plano."
-          : "Vi que você começou a assinar o Virazo, mas não terminou.";
-      return make("Ficou alguma dúvida?", [
-        [`${hello} Tudo bem?`],
-        [`${opening} Ficou alguma dúvida? Pode me responder este e-mail que eu leio.`],
-        [
-          "O Virazo cria vídeos curtos para você: roteiro, imagens feitas por inteligência artificial, com movimento, narração e legenda. Se quiser continuar de onde parou: ",
-          cta,
-        ],
-        [sign],
-      ]);
-    }
-    case 2:
-      return make("Veja como fica um vídeo pronto", [
-        [hello],
-        [
-          "Se você ainda está pensando, vale ver o resultado antes de decidir. Veja vídeos feitos com o Virazo no nosso TikTok: ",
-          { href: TIKTOK_URL, label: TIKTOK_URL },
-        ],
-        ["São vídeos com imagens criadas por IA (não são filmagens reais), com movimento, narração e legenda, no formato de vídeo curto vertical."],
-        ["Se gostar do que viu, é só terminar por aqui: ", cta],
-        [sign],
-      ]);
-    case 3:
-      return make("Você pode testar sem risco", [
-        [hello],
-        ["Uma coisa que ajuda a decidir: o Virazo tem garantia de 7 dias. Se você assinar, testar e achar que não é para você, pede o reembolso integral dentro de 7 dias da compra, sem enrolação."],
-        ["Os planos começam em R$ 27 por mês. ", cta],
-        [sign],
-      ]);
-    case 4:
-      return make("Sem gravar e sem aparecer", [
-        [hello],
-        ["Muita gente me diz que o que trava é achar que dá trabalho. Com o Virazo você escolhe o assunto e o app faz o resto: escreve o roteiro, cria as imagens, coloca movimento, narração e legenda. Você não grava nada e não precisa aparecer."],
-        ["Dá para começar agora: ", cta],
-        [sign],
-      ]);
-    default:
-      return make("Meu último lembrete", [
-        [hello],
-        ["Esse é meu último e-mail sobre isso, não quero encher sua caixa de entrada. Se ainda fizer sentido para você, o link continua valendo: ", cta],
-        ["Lembrando que são 7 dias de garantia. Se não for o momento, tudo bem, e obrigada por ter conhecido o Virazo."],
-        [sign],
-      ]);
-  }
-}
+const PAGE = 1000;
 
 // ---------------------------------------------------------------------------
 // Quem nunca recebe
@@ -232,99 +107,8 @@ function realDeps(cfg: NonNullable<ReturnType<typeof config>>): SequenceDeps {
 }
 
 // ---------------------------------------------------------------------------
-// Entrada na sequência
-// ---------------------------------------------------------------------------
-type Candidate = { email: string; userId: string | null; startedAt: Date; stage: Stage };
-
-const CONVERSION_TO_PLAN: Record<string, PlanKey> = { daily: "diario", pro: "pro", ultra: "ultra" };
-
-async function collectCandidates(supabase: Supabase, now: Date): Promise<Candidate[]> {
-  const since = new Date(now.getTime() - ENROLL_WINDOW_MS).toISOString();
-  const found = new Map<string, Candidate>();
-  const add = (email: string | null | undefined, userId: string | null, at: string, stage: Stage) => {
-    const e = email?.trim().toLowerCase();
-    if (!e) return;
-    const startedAt = new Date(at);
-    const current = found.get(e);
-    // Vale o gatilho mais antigo (os prazos contam dele).
-    if (!current || startedAt < current.startedAt) found.set(e, { email: e, userId: userId ?? current?.userId ?? null, startedAt, stage });
-    else if (userId && !current.userId) current.userId = userId;
-  };
-
-  // Gerou Pix (só plano; pacote do Vídeo Realista tem outro assunto).
-  const { data: pix } = await supabase
-    .from("pix_recovery_emails")
-    .select("email, product_id, created_at")
-    .gte("created_at", since)
-    .in("status", ["scheduled", "sending", "sent"]);
-  for (const row of (pix ?? []) as { email: string; product_id: string | null; created_at: string }[]) {
-    if (row.product_id && findPlanKeyByCaktoProductId(row.product_id)) add(row.email, null, row.created_at, "pix");
-  }
-
-  // Foi ao checkout.
-  const { data: events } = await supabase
-    .from("conversion_events")
-    .select("user_id, created_at")
-    .in("event_name", ["plan_selected", "checkout_started"])
-    .not("user_id", "is", null)
-    .gte("created_at", since);
-  const eventUsers = [...new Set(((events ?? []) as { user_id: string }[]).map((e) => e.user_id))];
-  if (eventUsers.length > 0) {
-    const { data: profiles } = await supabase.from("profiles").select("id, email").in("id", eventUsers);
-    const emailOf = new Map(((profiles ?? []) as { id: string; email: string }[]).map((p) => [p.id, p.email]));
-    for (const ev of (events ?? []) as { user_id: string; created_at: string }[]) {
-      add(emailOf.get(ev.user_id), ev.user_id, ev.created_at, "checkout");
-    }
-  }
-
-  // Só se cadastrou.
-  const { data: signups } = await supabase.from("profiles").select("id, email, created_at").gte("created_at", since);
-  for (const p of (signups ?? []) as { id: string; email: string; created_at: string }[]) {
-    add(p.email, p.id, p.created_at, "signup");
-  }
-
-  return [...found.values()];
-}
-
-async function enrollNew(supabase: Supabase, now: Date): Promise<number> {
-  const candidates = await collectCandidates(supabase, now);
-  if (candidates.length === 0) return 0;
-  const emails = candidates.map((c) => c.email);
-
-  const { data: existing } = await supabase.from("recovery_sequence").select("email").in("email", emails);
-  const known = new Set(((existing ?? []) as { email: string }[]).map((r) => r.email));
-  const { data: unsubs } = await supabase.from("recovery_unsubscribes").select("email").in("email", emails);
-  const out = new Set(((unsubs ?? []) as { email: string }[]).map((r) => r.email));
-
-  const rows = candidates
-    .filter((c) => !known.has(c.email) && !out.has(c.email) && !isTestEmail(c.email))
-    .map((c) => ({
-      email: c.email,
-      user_id: c.userId,
-      started_at: c.startedAt.toISOString(),
-      first_stage: c.stage,
-    }));
-  if (rows.length === 0) return 0;
-  const { error } = await supabase.from("recovery_sequence").upsert(rows, { onConflict: "email", ignoreDuplicates: true });
-  if (error) {
-    console.error("[recoverySequence] não gravou a entrada na sequência:", error.message);
-    return 0;
-  }
-  return rows.length;
-}
-
-// ---------------------------------------------------------------------------
 // Conferências antes de enviar
 // ---------------------------------------------------------------------------
-type SeqRow = {
-  email: string;
-  user_id: string | null;
-  started_at: string;
-  first_stage: Stage;
-  steps_sent: number;
-  last_sent_at: string | null;
-};
-
 type Context = {
   stage: Stage;
   plan: PlanKey | null;
@@ -332,60 +116,11 @@ type Context = {
   pixOrderId: string | null;
 };
 
-// Onde a pessoa está AGORA (a etapa mais avançada) e o que ela quer comprar.
-async function resolveContext(supabase: Supabase, seq: SeqRow): Promise<Context> {
-  const since = new Date(new Date(seq.started_at).getTime() - 5 * MIN).toISOString();
-  let name: string | null = null;
-  let plan: PlanKey | null = null;
-  let pixOrderId: string | null = null;
-  let stage: Stage = "signup";
-
-  const { data: pix } = await supabase
-    .from("pix_recovery_emails")
-    .select("order_id, product_id, customer_name")
-    .eq("email", seq.email)
-    .gte("created_at", since)
-    .order("created_at", { ascending: false })
-    .limit(1);
-  const pixRow = (pix ?? [])[0] as { order_id: string; product_id: string | null; customer_name: string | null } | undefined;
-  const pixPlan = pixRow?.product_id ? findPlanKeyByCaktoProductId(pixRow.product_id) : undefined;
-  if (pixRow && pixPlan) {
-    stage = "pix";
-    plan = pixPlan;
-    pixOrderId = pixRow.order_id;
-    name = pixRow.customer_name;
-  }
-
-  let userId = seq.user_id;
-  if (!userId) {
-    const { data: profile } = await supabase.from("profiles").select("id").ilike("email", seq.email).maybeSingle<{ id: string }>();
-    userId = profile?.id ?? null;
-  }
-  if (userId) {
-    const { data: profile } = await supabase.from("profiles").select("full_name").eq("id", userId).maybeSingle<{ full_name: string | null }>();
-    name = name ?? profile?.full_name ?? null;
-    const { data: ev } = await supabase
-      .from("conversion_events")
-      .select("plan")
-      .eq("user_id", userId)
-      .in("event_name", ["plan_selected", "checkout_started"])
-      .gte("created_at", since)
-      .order("created_at", { ascending: false })
-      .limit(1);
-    const evPlan = (ev ?? [])[0] as { plan: string | null } | undefined;
-    if (evPlan) {
-      if (stage === "signup") stage = "checkout";
-      plan = plan ?? (evPlan.plan ? CONVERSION_TO_PLAN[evPlan.plan] ?? null : null);
-    }
-  }
-  return { stage, plan, name, pixOrderId };
-}
-
 // Motivo para NÃO enviar (a sequência dessa pessoa para), ou null se pode enviar.
 // Lança só se uma consulta falhar (rede/Cakto): aí o envio fica para a próxima rodada.
 export async function sequenceBlockReason(
   supabase: Supabase,
-  seq: Pick<SeqRow, "email" | "user_id">,
+  seq: { email: string; user_id: string | null },
   ctx: Context,
   deps: Pick<SequenceDeps, "fetchOrder" | "hasPaidOrder">,
   recentlyContacted: Set<string> | null,
@@ -419,15 +154,155 @@ export async function sequenceBlockReason(
 }
 
 // ---------------------------------------------------------------------------
+// Quem está em cada trilha (lido do banco a cada rodada)
+// ---------------------------------------------------------------------------
+type Person = {
+  email: string;
+  userId: string | null;
+  name: string | null;
+  triggers: Triggers;
+  pixOrderId: string | null;
+  pixPlan: PlanKey | null;
+  checkoutPlan: PlanKey | null;
+  // E-mail 5 (enviado por pixRecovery.ts): já resolvido? E quando saiu.
+  pixMailResolved: boolean;
+  pixMailSentAt: Date | null;
+};
+
+async function fetchAll<T>(page: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>): Promise<T[]> {
+  const out: T[] = [];
+  for (let from = 0; ; from += PAGE) {
+    const { data, error } = await page(from, from + PAGE - 1);
+    if (error) throw new Error(error.message);
+    out.push(...(data ?? []));
+    if (!data || data.length < PAGE) break;
+  }
+  return out;
+}
+
+async function collectPeople(supabase: Supabase, now: Date): Promise<Map<string, Person>> {
+  const people = new Map<string, Person>();
+  const get = (raw: string | null | undefined): Person | null => {
+    const email = raw?.trim().toLowerCase();
+    if (!email) return null;
+    let p = people.get(email);
+    if (!p) {
+      p = { email, userId: null, name: null, triggers: {}, pixOrderId: null, pixPlan: null, checkoutPlan: null, pixMailResolved: false, pixMailSentAt: null };
+      people.set(email, p);
+    }
+    return p;
+  };
+  const earliest = (current: Date | undefined, at: string): Date => {
+    const d = new Date(at);
+    return !current || d < current ? d : current;
+  };
+  const sinceShort = new Date(now.getTime() - SHORT_LOOKBACK_MS).toISOString();
+
+  // Cadastro.
+  const profiles = await fetchAll<{ id: string; email: string | null; full_name: string | null; created_at: string }>((from, to) =>
+    supabase
+      .from("profiles")
+      .select("id, email, full_name, created_at")
+      .gte("created_at", new Date(now.getTime() - SIGNUP_LOOKBACK_MS).toISOString())
+      .order("created_at", { ascending: true })
+      .range(from, to),
+  );
+  for (const row of profiles) {
+    const p = get(row.email);
+    if (!p) continue;
+    p.userId = row.id;
+    p.name = p.name ?? row.full_name;
+    p.triggers.signup = earliest(p.triggers.signup, row.created_at);
+  }
+
+  // Gerou Pix (só plano; pacote do Vídeo Realista tem outro assunto).
+  const pixRows = await fetchAll<{
+    order_id: string;
+    email: string;
+    product_id: string | null;
+    customer_name: string | null;
+    created_at: string;
+    scheduled_for: string;
+    status: string;
+  }>((from, to) =>
+    supabase
+      .from("pix_recovery_emails")
+      .select("order_id, email, product_id, customer_name, created_at, scheduled_for, status")
+      .gte("created_at", sinceShort)
+      .in("status", ["scheduled", "sending", "sent", "skipped"])
+      .order("created_at", { ascending: true })
+      .range(from, to),
+  );
+  for (const row of pixRows) {
+    const plan = row.product_id ? findPlanKeyByCaktoProductId(row.product_id) : undefined;
+    if (!plan) continue;
+    const p = get(row.email);
+    if (!p) continue;
+    const first = !p.triggers.pix;
+    p.triggers.pix = earliest(p.triggers.pix, row.created_at);
+    if (first) {
+      // O primeiro Pix da pessoa é o que vale (um e-mail 5 por pessoa).
+      p.pixOrderId = row.order_id;
+      p.pixPlan = plan;
+      p.name = row.customer_name ?? p.name;
+      p.pixMailResolved = row.status === "sent" || row.status === "skipped";
+      p.pixMailSentAt = row.status === "sent" ? new Date(row.scheduled_for) : null;
+    }
+  }
+
+  // Abandonou o checkout (aviso da Cakto). Quem gerou Pix fica só na trilha do Pix.
+  type EventRow = { email: string | null; received_at: string; ce: string | null; ce2: string | null; name: string | null; url: string | null };
+  const fields =
+    "email,received_at,ce:payload->data->customer->>email,ce2:payload->data->>customerEmail,name:payload->data->>customerName,url:payload->data->>checkoutUrl";
+  const abandons = await fetchAll<EventRow>((from, to) =>
+    supabase
+      .from("cakto_events")
+      .select(fields)
+      .eq("event", "checkout_abandonment")
+      .gte("received_at", sinceShort)
+      .order("id", { ascending: true })
+      .range(from, to),
+  );
+  const pixEvents = await fetchAll<EventRow>((from, to) =>
+    supabase
+      .from("cakto_events")
+      .select(fields)
+      .eq("event", "pix_gerado")
+      .gte("received_at", sinceShort)
+      .order("id", { ascending: true })
+      .range(from, to),
+  );
+  const emailOf = (r: EventRow) => r.ce || r.ce2 || r.email;
+  const hadPix = new Set(pixEvents.map((r) => emailOf(r)?.trim().toLowerCase()).filter(Boolean) as string[]);
+  for (const row of abandons) {
+    const e = emailOf(row)?.trim().toLowerCase();
+    if (!e || hadPix.has(e)) continue;
+    const p = get(e);
+    if (!p) continue;
+    const first = !p.triggers.checkout;
+    p.triggers.checkout = earliest(p.triggers.checkout, row.received_at);
+    if (first) p.checkoutPlan = planFromCheckoutUrl(row.url);
+    p.name = p.name ?? row.name;
+  }
+  // Quem gerou Pix (mesmo sem o registro do e-mail 5) não está na trilha de checkout.
+  for (const p of people.values()) if (p.triggers.pix) delete p.triggers.checkout;
+
+  return people;
+}
+
+// ---------------------------------------------------------------------------
 // Rodada
 // ---------------------------------------------------------------------------
 export type SequenceSummary = { enrolled: number; sent: number; skipped: number; stopped: number; failed: number; retry: number };
+
+type SendRow = { email: string; mail: number; status: string; created_at: string; sent_at: string | null };
+type SeqRow = { email: string; status: string };
 
 export async function runRecoverySequence(supabase: Supabase, depsOverride?: SequenceDeps): Promise<SequenceSummary> {
   const summary: SequenceSummary = { enrolled: 0, sent: 0, skipped: 0, stopped: 0, failed: 0, retry: 0 };
   let deps = depsOverride;
   if (!deps) {
-    if (process.env.RECOVERY_SEQUENCE_ENABLED?.trim().toLowerCase() !== "true") return summary;
+    if (!sequenceEnabled()) return summary;
     const cfg = config();
     if (!cfg) return summary;
     deps = realDeps(cfg);
@@ -435,85 +310,125 @@ export async function runRecoverySequence(supabase: Supabase, depsOverride?: Seq
   const d = deps;
   const now = d.now();
 
+  let people: Map<string, Person>;
+  let sends: SendRow[];
+  let enrolled: SeqRow[];
   try {
-    summary.enrolled = await enrollNew(supabase, now);
+    people = await collectPeople(supabase, now);
+    const since = new Date(now.getTime() - RECORDS_LOOKBACK_MS).toISOString();
+    sends = await fetchAll<SendRow>((from, to) =>
+      supabase.from("recovery_mail_sends").select("email, mail, status, created_at, sent_at").gte("created_at", since).order("id", { ascending: true }).range(from, to),
+    );
+    enrolled = await fetchAll<SeqRow>((from, to) =>
+      supabase.from("recovery_sequence").select("email, status").gte("created_at", since).order("created_at", { ascending: true }).range(from, to),
+    );
   } catch (err) {
-    console.error("[recoverySequence] falha ao procurar quem entra:", err instanceof Error ? err.message : err);
+    console.error("[recoverySequence] falha ao ler quem está nas trilhas:", err instanceof Error ? err.message : err);
+    return summary;
   }
 
-  const { data: rows } = await supabase
-    .from("recovery_sequence")
-    .select("email, user_id, started_at, first_stage, steps_sent, last_sent_at")
-    .eq("status", "active")
-    .order("started_at", { ascending: true })
-    .limit(MAX_ROWS_PER_RUN)
-    .returns<SeqRow[]>();
-  if (!rows || rows.length === 0) return summary;
+  // Entrada: só quem teve algum gatilho nas últimas 2 horas (e ainda não entrou, nem saiu da lista).
+  const statusOf = new Map(enrolled.map((r) => [r.email.toLowerCase(), r.status]));
+  const recent = now.getTime() - ENROLL_WINDOW_MS;
+  const newcomers = [...people.values()].filter(
+    (p) => !statusOf.has(p.email) && !isTestEmail(p.email) && Object.values(p.triggers).some((t) => t.getTime() >= recent),
+  );
+  if (newcomers.length > 0) {
+    const emails = newcomers.map((p) => p.email);
+    const out = new Set<string>();
+    for (let i = 0; i < emails.length; i += 100) {
+      const { data } = await supabase.from("recovery_unsubscribes").select("email").in("email", emails.slice(i, i + 100));
+      for (const r of (data ?? []) as { email: string }[]) out.add(r.email);
+    }
+    const rows = newcomers
+      .filter((p) => !out.has(p.email))
+      .map((p) => {
+        const entries = (Object.entries(p.triggers) as [Track, Date][]).sort((a, b) => a[1].getTime() - b[1].getTime());
+        return { email: p.email, user_id: p.userId, started_at: entries[0][1].toISOString(), first_stage: entries[0][0] };
+      });
+    if (rows.length > 0) {
+      const { error } = await supabase.from("recovery_sequence").upsert(rows, { onConflict: "email", ignoreDuplicates: true });
+      if (error) console.error("[recoverySequence] não gravou a entrada na sequência:", error.message);
+      else {
+        summary.enrolled = rows.length;
+        for (const r of rows) statusOf.set(r.email, "active");
+      }
+    }
+  }
+
+  // O que cada pessoa já recebeu (ou teve pulado).
+  const resolvedBy = new Map<string, Set<number>>();
+  const lastSentBy = new Map<string, Date>();
+  for (const s of sends) {
+    const email = s.email.toLowerCase();
+    const stale = s.status === "sending" && now.getTime() - new Date(s.created_at).getTime() > STALE_CLAIM_MS;
+    if (!stale) {
+      if (!resolvedBy.has(email)) resolvedBy.set(email, new Set());
+      resolvedBy.get(email)!.add(s.mail);
+    }
+    if (s.status !== "skipped" && !stale) {
+      const at = new Date(s.sent_at ?? s.created_at);
+      const cur = lastSentBy.get(email);
+      if (!cur || at > cur) lastSentBy.set(email, at);
+    }
+  }
 
   const contacted = await loadRecentlyContacted(supabase);
   let sendsThisRun = 0;
 
-  for (const seq of rows) {
+  for (const person of people.values()) {
     if (sendsThisRun >= MAX_SENDS_PER_RUN) break;
+    if (statusOf.get(person.email) !== "active") continue;
     try {
-      let stepsSent = seq.steps_sent;
-      let lastSentAt = seq.last_sent_at ? new Date(seq.last_sent_at) : null;
-      const startedAt = new Date(seq.started_at);
+      const resolved = new Set(resolvedBy.get(person.email) ?? []);
+      if (person.pixMailResolved) resolved.add(5);
+      let lastSentAt = lastSentBy.get(person.email) ?? null;
+      if (person.pixMailSentAt && (!lastSentAt || person.pixMailSentAt > lastSentAt)) lastSentAt = person.pixMailSentAt;
 
-      // O e-mail do Pix de 15 min já enviado vale como o passo 1 (não duplica).
-      if (stepsSent === 0) {
-        const { data: pixRows } = await supabase
-          .from("pix_recovery_emails")
-          .select("scheduled_for, status")
-          .eq("email", seq.email)
-          .in("status", ["scheduled", "sending", "sent"])
-          .gte("scheduled_for", new Date(startedAt.getTime() - 5 * MIN).toISOString())
-          .order("scheduled_for", { ascending: true });
-        const pixList = (pixRows ?? []) as { scheduled_for: string; status: string }[];
-        const sentPix = pixList.find((r) => r.status === "sent");
-        if (sentPix) {
-          stepsSent = 1;
-          lastSentAt = new Date(sentPix.scheduled_for);
-          await supabase.from("recovery_sequence").update({ steps_sent: 1, last_sent_at: lastSentAt.toISOString() }).eq("email", seq.email).eq("steps_sent", 0);
-        } else if (pixList.length > 0) {
-          continue; // o e-mail do Pix de 15 min ainda vai sair (ou está saindo): não duplica
-        }
-      }
-
-      const decision = decideStep({ startedAt, stepsSent, lastSentAt, now });
-      if (decision.kind === "done") {
-        await supabase.from("recovery_sequence").update({ status: "done" }).eq("email", seq.email);
-        continue;
-      }
+      const decision = decideNext({ triggers: person.triggers, resolved, lastSentAt, now });
       if (decision.kind === "none") continue;
+      const mailNo = decision.mail;
+      // O e-mail 5 (Pix de 15 min) sai por pixRecovery.ts; ele mesmo pula se passar do prazo.
+      if (mailNo === 5) continue;
+
       if (decision.kind === "skip") {
-        await supabase
-          .from("recovery_sequence")
-          .update({ steps_sent: decision.step, ...(decision.step >= MAX_STEPS ? { status: "done" } : {}) })
-          .eq("email", seq.email)
-          .eq("steps_sent", stepsSent);
-        summary.skipped++;
+        const { error } = await supabase
+          .from("recovery_mail_sends")
+          .upsert({ email: person.email, mail: mailNo, status: "skipped" }, { onConflict: "email,mail", ignoreDuplicates: true });
+        if (!error) summary.skipped++;
         continue;
       }
 
-      // Reserva o passo: o mesmo passo nunca sai duas vezes (índice único email+passo).
-      const step = decision.step;
-      const ctx = await resolveContext(supabase, seq);
-      const { error: claimError } = await supabase.from("recovery_sequence_sends").insert({ email: seq.email, step, stage: ctx.stage });
+      // Reserva: o mesmo e-mail nunca sai duas vezes (índice único email + número).
+      let claimed = true;
+      const { error: claimError } = await supabase.from("recovery_mail_sends").insert({ email: person.email, mail: mailNo, status: "sending" });
       if (claimError) {
-        // 23505 = esse passo já foi reservado/enviado: só alinha o contador.
+        claimed = false;
         if (claimError.code === "23505") {
-          await supabase.from("recovery_sequence").update({ steps_sent: step }).eq("email", seq.email).lt("steps_sent", step);
+          // Reserva antiga parada (o processo morreu no meio): retoma. O Resend não duplica (mesma chave).
+          const cutoff = new Date(now.getTime() - STALE_CLAIM_MS).toISOString();
+          const { data: retaken } = await supabase
+            .from("recovery_mail_sends")
+            .update({ created_at: now.toISOString() })
+            .eq("email", person.email)
+            .eq("mail", mailNo)
+            .eq("status", "sending")
+            .lt("created_at", cutoff)
+            .select("email");
+          claimed = !!retaken && retaken.length > 0;
         } else {
-          console.error("[recoverySequence] não reservou o passo:", claimError.message);
+          console.error("[recoverySequence] não reservou o e-mail:", claimError.message);
         }
-        continue;
       }
-      const release = () => supabase.from("recovery_sequence_sends").delete().eq("email", seq.email).eq("step", step);
+      if (!claimed) continue;
+      const release = () => supabase.from("recovery_mail_sends").delete().eq("email", person.email).eq("mail", mailNo).eq("status", "sending");
 
+      const track = MAILS.find((m) => m.n === mailNo)!.track;
+      const plan = track === "pix" ? person.pixPlan : track === "checkout" ? person.checkoutPlan : null;
+      const ctx: Context = { stage: track, plan, name: person.name, pixOrderId: person.pixOrderId };
       let reason: string | null;
       try {
-        reason = await sequenceBlockReason(supabase, seq, ctx, d, contacted);
+        reason = await sequenceBlockReason(supabase, { email: person.email, user_id: person.userId }, ctx, d, contacted);
       } catch (err) {
         await release();
         console.error("[recoverySequence] conferência falhou, tenta na próxima rodada:", err instanceof Error ? err.message : err);
@@ -525,24 +440,23 @@ export async function runRecoverySequence(supabase: Supabase, depsOverride?: Seq
         await supabase
           .from("recovery_sequence")
           .update({ status: reason.startsWith("pediu para sair") ? "unsubscribed" : "stopped", stop_reason: reason })
-          .eq("email", seq.email);
+          .eq("email", person.email);
+        statusOf.set(person.email, "stopped");
         summary.stopped++;
         continue;
       }
 
-      const campaign = `recuperacao_seq_${step}`;
-      const link =
-        (ctx.plan && d.checkoutUrl(ctx.plan, seq.email, ctx.name ?? undefined, campaign)) ||
-        `${SITE_URL}/planos?utm_source=email&utm_campaign=${campaign}`;
-      const firstName = ctx.name ? ctx.name.trim().split(/\s+/)[0] : null;
-      const mail = buildSequenceEmail({ step, stage: ctx.stage, firstName, link, unsubscribeHref: unsubscribeUrl(seq.email) });
+      const campaign = `recuperacao_${mailNo}`;
+      const planLink = plan ? d.checkoutUrl(plan, person.email, person.name ?? undefined, campaign) : null;
+      const link = track === "signup" || !planLink ? `${SITE_URL}/planos?utm_source=email&utm_campaign=${campaign}` : planLink;
+      const mail = buildSequenceEmail({ mail: mailNo, firstName: firstNameOf(person.name), link, unsubscribeHref: unsubscribeUrl(person.email) });
       const result = await d.sendEmail({
-        to: seq.email,
+        to: person.email,
         subject: mail.subject,
         text: mail.text,
         html: mail.html,
-        idempotencyKey: `recovery-seq-${seq.email}-${step}`,
-        headers: unsubscribeHeaders(seq.email),
+        idempotencyKey: `recovery-seq-${person.email}-${mailNo}`,
+        headers: unsubscribeHeaders(person.email),
       });
       if (!result.id) {
         await release();
@@ -551,11 +465,16 @@ export async function runRecoverySequence(supabase: Supabase, depsOverride?: Seq
         continue;
       }
       sendsThisRun++;
-      await supabase.from("recovery_sequence_sends").update({ resend_id: result.id }).eq("email", seq.email).eq("step", step);
+      await supabase
+        .from("recovery_mail_sends")
+        .update({ status: "sent", resend_id: result.id, sent_at: now.toISOString() })
+        .eq("email", person.email)
+        .eq("mail", mailNo);
+      const done = resolved.size + 1;
       await supabase
         .from("recovery_sequence")
-        .update({ steps_sent: step, last_sent_at: now.toISOString(), ...(step >= MAX_STEPS ? { status: "done" } : {}) })
-        .eq("email", seq.email);
+        .update({ steps_sent: Math.min(done, 8), last_sent_at: now.toISOString(), ...(done >= 8 ? { status: "done" } : {}) })
+        .eq("email", person.email);
       summary.sent++;
     } catch (err) {
       console.error("[recoverySequence] erro numa pessoa (ignorado):", err instanceof Error ? err.message : err);

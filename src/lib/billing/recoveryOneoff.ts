@@ -4,7 +4,8 @@ import { renderHtml, renderText, type Link, type Paragraph } from "@/lib/billing
 import { config, sendViaResend } from "@/lib/billing/pixRecovery";
 import { hashEmail, loadRecentlyContacted } from "@/lib/billing/recoveryContacts";
 import { SITE_URL, unsubscribeHeaders, unsubscribeUrl } from "@/lib/billing/recoveryUnsub";
-import { inSendWindow, isTestEmail, sequenceBlockReason, type SequenceDeps } from "@/lib/billing/recoverySequence";
+import { isTestEmail, sequenceBlockReason, type SequenceDeps } from "@/lib/billing/recoverySequence";
+import { firstNameOf, inSendWindow, planFromCheckoutUrl } from "@/lib/billing/recoveryRules";
 import { checkoutLink } from "@/lib/billing/pixRecovery";
 import { getCaktoOrder, isCaktoApiConfigured, listCustomerOrders } from "@/lib/billing/caktoApi";
 import type { createServiceRoleClient } from "@/utils/supabase/service-role";
@@ -57,37 +58,7 @@ export function buildOneoffEmail(args: {
   return { subject: ONEOFF_SUBJECT, text: renderText(paragraphs), html: renderHtml(paragraphs) };
 }
 
-// "YURI DOS SANTOS" -> "Yuri"; "maria" -> "Maria".
-export function firstNameOf(full: string | null | undefined): string | null {
-  const first = (full ?? "").trim().split(/\s+/)[0];
-  if (!first || !/\p{L}/u.test(first)) return null;
-  return first.charAt(0).toUpperCase() + first.slice(1).toLowerCase();
-}
-
-// Plano do checkout abandonado, pelo caminho do link (ex.: /dtxfjt9_1147648).
-export function planFromCheckoutUrl(
-  checkoutUrl: string | null | undefined,
-  envFor: (plan: PlanKey) => string | undefined = (p) =>
-    process.env[{ diario: "CAKTO_CHECKOUT_DIARIO", pro: "CAKTO_CHECKOUT_PRO", ultra: "CAKTO_CHECKOUT_ULTRA" }[p]]?.trim(),
-): PlanKey | null {
-  if (!checkoutUrl) return null;
-  let path: string;
-  try {
-    path = new URL(checkoutUrl).pathname;
-  } catch {
-    return null;
-  }
-  for (const plan of ["diario", "pro", "ultra"] as PlanKey[]) {
-    const raw = envFor(plan);
-    if (!raw) continue;
-    try {
-      if (new URL(raw).pathname === path) return plan;
-    } catch {
-      // variável mal preenchida: ignora
-    }
-  }
-  return null;
-}
+export { firstNameOf, planFromCheckoutUrl };
 
 // ---------------------------------------------------------------------------
 // Público

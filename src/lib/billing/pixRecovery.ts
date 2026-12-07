@@ -6,6 +6,8 @@ import { findRealisticPackageByCaktoProductId } from "@/lib/billing/realisticPac
 import { REALISTIC_PACKAGES } from "@/lib/realistic/constants";
 import { isUnsubscribed, unsubscribeHeaders, unsubscribeUrl } from "@/lib/billing/recoveryUnsub";
 import { renderHtml, renderText, type Paragraph } from "@/lib/billing/emailHtml";
+import { buildSequenceEmail } from "@/lib/billing/recoveryMails";
+import { inSendWindow, mailedTodayBySequence, sequenceEnabled } from "@/lib/billing/recoveryRules";
 import type { createServiceRoleClient } from "@/utils/supabase/service-role";
 
 // E-mail de recuperação: quem gera o Pix e não paga recebe, 15 minutos depois,
@@ -79,6 +81,11 @@ export function buildRecoveryEmail(
   unsubscribeHref: string,
   linkLabel = "Continuar minha assinatura",
 ): { text: string; html: string } {
+  // Plano: é o e-mail 5 da sequência aprovada (texto da Andreia). O pacote do Vídeo Realista segue com o texto abaixo.
+  if (linkLabel === "Continuar minha assinatura") {
+    const { text, html } = buildSequenceEmail({ mail: 5, firstName, link, unsubscribeHref });
+    return { text, html };
+  }
   const greeting = firstName ? `Oi, ${firstName}! Tudo bem?` : "Oi! Tudo bem?";
   const paragraphs: Paragraph[] = [
     [greeting],
@@ -215,6 +222,8 @@ export async function cancelRecoveryEmails(supabase: Supabase, email: string | u
 const PAID_ORDER_STATUSES = new Set(["paid", "approved", "authorized", "completed"]);
 const PAYMENT_EVENTS = ["purchase_approved", "subscription_created", "subscription_renewed"];
 const STALE_AFTER_MS = 2 * 60 * 60 * 1000; // passou de 2h do horário: não manda mais
+// Com a sequência ligada o e-mail do plano espera a janela das 8h às 22h e a regra de 1 por dia: tolera 12h.
+const STALE_AFTER_SEQUENCE_MS = 12 * 60 * 60 * 1000;
 
 type DueRow = {
   order_id: string;
@@ -364,9 +373,18 @@ export async function sendDueRecoveryEmails(supabase: Supabase, deps?: RecoveryD
       supabase.from("pix_recovery_emails").update({ status, note, ...extra }).eq("order_id", row.order_id);
 
     try {
-      if (Date.now() - new Date(row.scheduled_for).getTime() > STALE_AFTER_MS) {
+      const planRow = !!row.product_id && !!findPlanKeyByCaktoProductId(row.product_id);
+      const sequenceRules = sequenceEnabled() && planRow;
+      if (Date.now() - new Date(row.scheduled_for).getTime() > (sequenceRules ? STALE_AFTER_SEQUENCE_MS : STALE_AFTER_MS)) {
         await finish("skipped", "passou do horário de envio");
         summary.skipped++;
+        continue;
+      }
+
+      // Sequência ligada: só das 8h às 22h e no máximo 1 e-mail por dia. Fora disso, espera (volta a "scheduled").
+      if (sequenceRules && (!inSendWindow(new Date()) || (await mailedTodayBySequence(supabase, row.email, new Date())))) {
+        await finish("scheduled", null);
+        summary.due--;
         continue;
       }
 
@@ -409,7 +427,7 @@ export async function sendDueRecoveryEmails(supabase: Supabase, deps?: RecoveryD
       );
       const result = await effective.sendEmail({
         to: row.email,
-        subject: "Seu Pix do Virazo",
+        subject: pack ? "Seu Pix do Virazo" : "Seu Pix",
         text: mail.text,
         html: mail.html,
         idempotencyKey: `pix-recovery-${row.order_id}`,

@@ -140,5 +140,12 @@ export async function mailedTodayBySequence(
     .in("status", ["sending", "sent"])
     .gte("created_at", new Date(now.getTime() - 36 * HOUR).toISOString());
   const today = brtDay(now);
-  return ((data ?? []) as { created_at: string; sent_at: string | null }[]).some((r) => brtDay(new Date(r.sent_at ?? r.created_at)) === today);
+  if (((data ?? []) as { created_at: string; sent_at: string | null }[]).some((r) => brtDay(new Date(r.sent_at ?? r.created_at)) === today)) return true;
+  // Versão antiga da sequência (5 passos): também conta.
+  const { data: legacy } = await supabase
+    .from("recovery_sequence_sends")
+    .select("sent_at")
+    .eq("email", email.trim().toLowerCase())
+    .gte("sent_at", new Date(now.getTime() - 36 * HOUR).toISOString());
+  return ((legacy ?? []) as { sent_at: string }[]).some((r) => brtDay(new Date(r.sent_at)) === today);
 }

@@ -313,11 +313,16 @@ export async function runRecoverySequence(supabase: Supabase, depsOverride?: Seq
   let people: Map<string, Person>;
   let sends: SendRow[];
   let enrolled: SeqRow[];
+  let legacy: { email: string; sent_at: string }[];
   try {
     people = await collectPeople(supabase, now);
     const since = new Date(now.getTime() - RECORDS_LOOKBACK_MS).toISOString();
     sends = await fetchAll<SendRow>((from, to) =>
       supabase.from("recovery_mail_sends").select("email, mail, status, created_at, sent_at").gte("created_at", since).order("id", { ascending: true }).range(from, to),
+    );
+    // E-mails da versão antiga (5 passos, tabela recovery_sequence_sends): também contam no "1 por dia".
+    legacy = await fetchAll<{ email: string; sent_at: string }>((from, to) =>
+      supabase.from("recovery_sequence_sends").select("email, sent_at").gte("sent_at", since).order("id", { ascending: true }).range(from, to),
     );
     enrolled = await fetchAll<SeqRow>((from, to) =>
       supabase.from("recovery_sequence").select("email, status").gte("created_at", since).order("created_at", { ascending: true }).range(from, to),
@@ -371,6 +376,13 @@ export async function runRecoverySequence(supabase: Supabase, depsOverride?: Seq
       const cur = lastSentBy.get(email);
       if (!cur || at > cur) lastSentBy.set(email, at);
     }
+  }
+
+  for (const l of legacy) {
+    const email = l.email.toLowerCase();
+    const at = new Date(l.sent_at);
+    const cur = lastSentBy.get(email);
+    if (!cur || at > cur) lastSentBy.set(email, at);
   }
 
   const contacted = await loadRecentlyContacted(supabase);

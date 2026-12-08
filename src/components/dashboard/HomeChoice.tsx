@@ -6,6 +6,8 @@ import { CalendarClock, Film } from "lucide-react";
 import { useDashboard } from "./DashboardContext";
 import RealisticTopCard from "./realistic/RealisticTopCard";
 import { LockedFeatureCard } from "./RealisticOnlyLock";
+import SignOutButton from "./SignOutButton";
+import LoggedEmail from "./LoggedEmail";
 
 // Tela inicial: dois botões grandes e bem explicados. O cliente nunca fica sem saber por onde
 // começar: "um vídeo só" ou "uma série". Sem nenhum vídeo ainda, mostra "Comece aqui" apontando
@@ -31,6 +33,12 @@ export default function HomeChoice({ seriesCount }: { seriesCount: number }) {
             description="Criar vídeos do dia a dia e séries está disponível nos planos do Virazo."
           />
         )}
+        <div className="mt-8 flex flex-col items-start gap-2 rounded-2xl border border-white/10 bg-white/[0.03] p-5 sm:flex-row sm:items-center sm:justify-between">
+          <p className="text-sm text-zinc-400">
+            Você está logado como <LoggedEmail className="text-zinc-200" />
+          </p>
+          <SignOutButton variant="block" label="Não é você? Sair da conta" />
+        </div>
       </div>
     );
   }

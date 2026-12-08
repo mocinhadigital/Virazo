@@ -1,7 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { X, Loader2, ShieldCheck, Check } from "lucide-react";
+import { X, Loader2, ShieldCheck, Check, ArrowLeft } from "lucide-react";
+import SignOutButton from "./SignOutButton";
+import LoggedEmail from "./LoggedEmail";
 import { PLANS, type PlanKey } from "@/lib/billing/plans";
 import { FEATURED_BONUS, FEATURED_PLAN, FEATURED_TAGLINE } from "@/lib/billing/planHighlight";
 import FeaturedPlanFrame from "@/components/checkout/FeaturedPlanFrame";
@@ -213,6 +215,14 @@ export default function PlanPickerModal({
         className="m-auto w-full max-w-lg rounded-3xl border border-white/10 bg-[#0a0a12] p-5 sm:p-8"
         onClick={(e) => e.stopPropagation()}
       >
+        <button
+          type="button"
+          onClick={onClose}
+          className="mb-3 inline-flex items-center gap-1.5 rounded-full border border-white/15 px-3.5 py-1.5 text-sm font-medium text-zinc-200 hover:bg-white/10 hover:text-white"
+        >
+          <ArrowLeft className="h-4 w-4" />
+          Voltar
+        </button>
         <div className="flex items-center justify-between">
           <h2 className="text-xl font-bold text-white sm:text-2xl">Escolha seu plano</h2>
           <button
@@ -334,6 +344,20 @@ export default function PlanPickerModal({
             {error}
           </p>
         )}
+
+        <div className="mt-5 flex flex-col items-center gap-3 border-t border-white/10 pt-5">
+          <button
+            type="button"
+            onClick={onClose}
+            className="w-full rounded-full border border-white/15 px-6 py-3 text-sm font-medium text-zinc-200 hover:bg-white/10 hover:text-white"
+          >
+            Agora não
+          </button>
+          <p className="text-center text-xs text-zinc-400">
+            Você está logado como <LoggedEmail className="text-zinc-200" />
+          </p>
+          <SignOutButton variant="link" label="Entrou com o e-mail errado? Sair da conta" />
+        </div>
       </div>
     </div>
   );

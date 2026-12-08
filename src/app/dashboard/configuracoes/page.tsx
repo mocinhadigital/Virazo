@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import { createClient } from "@/utils/supabase/server";
 import SettingsManager from "@/components/dashboard/settings/SettingsManager";
+import SignOutButton from "@/components/dashboard/SignOutButton";
 import { PLANS, type PlanKey } from "@/lib/billing/plans";
 
 type ProfileSettingsRow = {
@@ -45,6 +46,14 @@ export default async function ConfiguracoesPage() {
         activePlanName={activePlan?.name ?? null}
         currentPeriodEnd={subscription?.current_period_end ?? null}
       />
+
+      <section className="mt-8 rounded-2xl border border-white/10 bg-white/[0.03] p-5">
+        <p className="text-sm text-zinc-400">
+          Você está logado como <span className="break-all font-medium text-zinc-200">{user.email}</span>
+        </p>
+        <p className="mt-1 text-xs text-zinc-500">Entrou com o e-mail errado? Saia e entre de novo com outro.</p>
+        <SignOutButton variant="block" className="mt-4 w-full sm:w-auto" />
+      </section>
     </div>
   );
 }

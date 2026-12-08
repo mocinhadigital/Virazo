@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import { BarChart3, Sparkles, ChevronRight } from "lucide-react";
 import { useIsCriarVideoActive } from "./useCriarVideoHash";
 import ComoUsarButton from "./guide/ComoUsarButton";
+import SignOutButton from "./SignOutButton";
 
 const ROUTE_TITLES: Record<string, string> = {
   "/dashboard/configuracoes": "Configurações",
@@ -71,7 +72,9 @@ export default function TopBar({ isAdmin = false }: { isAdmin?: boolean }) {
               Funil
             </Link>
           )}
-          <span className="h-8 w-8 rounded-full bg-gradient-to-br from-[#4C3BFF] to-[#A855F7] ring-2 ring-white/10" />
+          {/* Sair da conta no celular (no computador fica no menu lateral). */}
+          <SignOutButton variant="topbar" label="Sair" className="lg:hidden" />
+          <span className="hidden h-8 w-8 rounded-full bg-gradient-to-br from-[#4C3BFF] to-[#A855F7] ring-2 ring-white/10 lg:block" />
         </div>
       </div>
     </header>

@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { LOWEST_SELLABLE_PRICE_CENTS } from "@/lib/billing/plans";
 
 const AVATARS = [
   "/assets/avatars/avatar-1.webp",
@@ -46,7 +47,7 @@ export default function Hero() {
           </Link>
 
           <p className="mt-4 text-[14px] font-medium text-white/60">
-            A partir de R$ 27/mês · 7 dias de garantia
+            A partir de R$ {LOWEST_SELLABLE_PRICE_CENTS / 100}/mês · 7 dias de garantia
           </p>
         </div>
       </div>

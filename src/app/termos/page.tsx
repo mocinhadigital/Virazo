@@ -33,8 +33,8 @@ export default function TermosPage() {
             <section>
               <h2 className="text-base font-semibold text-white">3. Planos e cobrança</h2>
               <p className="mt-2">
-                Cada plano permite gerar uma quantidade fixa de vídeos por dia (Diário: 1 vídeo por
-                dia; Pro: 2; Ultra: 3). Os pagamentos são processados de forma segura pela Cakto. A
+                Cada plano permite gerar uma quantidade fixa de vídeos por dia (Pro: 2; Ultra: 3).
+                Quem já assina o plano Diário mantém 1 vídeo por dia. Os pagamentos são processados de forma segura pela Cakto. A
                 assinatura é renovada mensalmente e pode ser cancelada a qualquer momento, com acesso
                 mantido até o fim do período já pago.
               </p>

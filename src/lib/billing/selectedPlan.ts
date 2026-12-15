@@ -5,15 +5,17 @@
 // navegador. Sem "server-only": usado no navegador (login, /planos) e no
 // servidor (/assinar, /auth/callback).
 
-import type { PlanKey } from "./plans";
+import type { PlanKey, SellablePlanKey } from "./plans";
 
 export const SELECTED_PLAN_COOKIE = "virazo_plano";
 const SELECTED_PLAN_MAX_AGE_SECONDS = 60 * 60;
 
 // Só aceita as 3 chaves reais — qualquer outro valor (endereço editado à
 // mão, cookie adulterado) vira null.
-export function parsePlanKey(value: unknown): PlanKey | null {
-  return value === "diario" || value === "pro" || value === "ultra" ? value : null;
+export function parsePlanKey(value: unknown): SellablePlanKey | null {
+  // O Diário saiu de venda: endereço/cookie antigo com "diario" vira Pro.
+  if (value === "diario") return "pro";
+  return value === "pro" || value === "ultra" ? value : null;
 }
 
 export function checkoutPath(plan: PlanKey): string {

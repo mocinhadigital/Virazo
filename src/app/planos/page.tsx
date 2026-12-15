@@ -4,7 +4,7 @@ import Header from "@/components/landing/Header";
 import Footer from "@/components/landing/Footer";
 import PlanChoiceLink from "@/components/checkout/PlanChoiceLink";
 import FeaturedPlanFrame from "@/components/checkout/FeaturedPlanFrame";
-import { PLANS } from "@/lib/billing/plans";
+import { SELLABLE_PLANS } from "@/lib/billing/plans";
 import { FEATURED_BONUS, FEATURED_PLAN, FEATURED_TAGLINE } from "@/lib/billing/planHighlight";
 
 export const metadata: Metadata = {
@@ -13,7 +13,7 @@ export const metadata: Metadata = {
 
 // Página de planos ANTES do cadastro. Nomes, descrições e preços vêm de
 // PLANS (a mesma fonte do pop-up de planos do painel) — nada digitado de
-// novo aqui. Os 3 planos têm o mesmo destaque. "Escolher" leva a /assinar,
+// novo aqui. Só os planos à venda (Pro e Ultra) aparecem. "Escolher" leva a /assinar,
 // que pede cadastro/login e então abre o checkout da Cakto do plano.
 
 const STEPS = ["Escolha seu plano", "Crie sua conta", "Pague com segurança pela Cakto"];
@@ -50,8 +50,8 @@ export default function PlanosPage() {
             ))}
           </ol>
 
-          <div className="mt-10 grid gap-4 md:grid-cols-3 md:gap-5">
-            {Object.values(PLANS).map((plan) => {
+          <div className="mt-10 mx-auto grid max-w-3xl gap-4 md:grid-cols-2 md:gap-5">
+            {SELLABLE_PLANS.map((plan) => {
               const featured = plan.key === FEATURED_PLAN;
               const card = (
                 <div

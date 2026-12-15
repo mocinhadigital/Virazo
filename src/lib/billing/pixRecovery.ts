@@ -37,7 +37,8 @@ const DELAY_MS = 15 * 60 * 1000;
 const RESEND_TIMEOUT_MS = 8000;
 
 const CHECKOUT_ENV: Record<PlanKey, string> = {
-  diario: "CAKTO_CHECKOUT_DIARIO",
+  // Diário saiu de venda: o Pix abandonado do Diário recebe o link do Pro.
+  diario: "CAKTO_CHECKOUT_PRO",
   pro: "CAKTO_CHECKOUT_PRO",
   ultra: "CAKTO_CHECKOUT_ULTRA",
 };

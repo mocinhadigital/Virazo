@@ -47,7 +47,7 @@ export function buildSequenceEmail(args: {
       return make("Pode testar sem medo", [
         [`${hello} Queria te contar uma coisa que ajuda a decidir.`],
         ["Tem 7 dias de garantia. Se assinar e não gostar, nos primeiros 7 dias seu dinheiro volta."],
-        ["O plano Diário é R$ 27 por mês. ", choose],
+        ["O plano Pro é R$ 47 por mês. ", choose],
       ]);
     case 4:
       return make("Esse é o último", [

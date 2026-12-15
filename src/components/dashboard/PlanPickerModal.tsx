@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { X, Loader2, ShieldCheck, Check, ArrowLeft } from "lucide-react";
 import SignOutButton from "./SignOutButton";
 import LoggedEmail from "./LoggedEmail";
-import { PLANS, type PlanKey } from "@/lib/billing/plans";
+import { PLANS, SELLABLE_PLANS, type PlanKey, type SellablePlanKey } from "@/lib/billing/plans";
 import { FEATURED_BONUS, FEATURED_PLAN, FEATURED_TAGLINE } from "@/lib/billing/planHighlight";
 import FeaturedPlanFrame from "@/components/checkout/FeaturedPlanFrame";
 import { trackPixel } from "@/lib/meta/pixel";
@@ -117,7 +117,7 @@ export default function PlanPickerModal({
     };
   }, []);
 
-  async function handleSubscribe(item: PlanKey) {
+  async function handleSubscribe(item: SellablePlanKey) {
     const plan = PLANS[item];
     setError(null);
     setLoadingPlan(item);
@@ -236,7 +236,7 @@ export default function PlanPickerModal({
         </div>
 
         <div className="mt-5 flex flex-col gap-3 sm:mt-8 sm:gap-5">
-          {Object.values(PLANS).map((plan) => {
+          {SELLABLE_PLANS.map((plan) => {
             const featured = plan.key === FEATURED_PLAN;
             const row = (
               <div
@@ -272,7 +272,7 @@ export default function PlanPickerModal({
                   <button
                     type="button"
                     disabled={loadingPlan === plan.key}
-                    onClick={() => handleSubscribe(plan.key)}
+                    onClick={() => handleSubscribe(plan.key as SellablePlanKey)}
                     className="inline-flex items-center gap-2 rounded-full bg-gradient-to-r from-[#4C3BFF] to-[#A855F7] px-6 py-3 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50 sm:px-7 sm:py-3.5"
                   >
                     {loadingPlan === plan.key && <Loader2 className="h-4 w-4 animate-spin" />}
@@ -286,7 +286,7 @@ export default function PlanPickerModal({
             );
 
             // O recomendado sobe para o topo no celular; no computador a ordem
-            // continua Diário, Pro, Ultra.
+            // continua Pro, Ultra.
             return featured ? (
               <FeaturedPlanFrame
                 key={plan.key}

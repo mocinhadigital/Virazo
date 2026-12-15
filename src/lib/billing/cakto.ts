@@ -1,5 +1,5 @@
 import "server-only";
-import { PLANS, type PlanKey } from "@/lib/billing/plans";
+import { SELLABLE_PLAN_KEYS, type PlanKey, type SellablePlanKey } from "@/lib/billing/plans";
 import { createServiceRoleClient } from "@/utils/supabase/service-role";
 
 // Id do produto na Cakto → plano do Virazo. Os ids ficam em variável de
@@ -23,7 +23,8 @@ export function findPlanKeyByCaktoProductId(productId: string): PlanKey | undefi
   );
 }
 
-export type CaktoCheckoutUrls = Record<PlanKey, string>;
+// Só os planos à venda: o link do Diário não é mais exigido (nem usado).
+export type CaktoCheckoutUrls = Record<SellablePlanKey, string>;
 
 // Links de checkout da Cakto pro modal de planos, com o e-mail do usuário
 // logado já preenchido. Devolve null — e o modal segue no Stripe como hoje —
@@ -41,7 +42,7 @@ export function getCaktoCheckoutUrls(
   if (process.env.PAYMENT_PROVIDER?.trim().toLowerCase() !== "cakto") return null;
 
   const urls = {} as CaktoCheckoutUrls;
-  for (const key of Object.keys(PLANS) as PlanKey[]) {
+  for (const key of SELLABLE_PLAN_KEYS) {
     const raw = process.env[CAKTO_CHECKOUT_ENV[key]]?.trim();
     if (!raw) {
       console.error(

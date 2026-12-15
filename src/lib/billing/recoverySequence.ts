@@ -100,7 +100,8 @@ function realDeps(cfg: NonNullable<ReturnType<typeof config>>): SequenceDeps {
           )
         : null,
     checkoutUrl: (plan, email, name, campaign) => {
-      const env = { diario: "CAKTO_CHECKOUT_DIARIO", pro: "CAKTO_CHECKOUT_PRO", ultra: "CAKTO_CHECKOUT_ULTRA" }[plan];
+      // Diário saiu de venda: quem abandonou o Diário recebe o link do Pro.
+      const env = { diario: "CAKTO_CHECKOUT_PRO", pro: "CAKTO_CHECKOUT_PRO", ultra: "CAKTO_CHECKOUT_ULTRA" }[plan];
       return checkoutLink(process.env[env]?.trim(), email, name, campaign);
     },
   };

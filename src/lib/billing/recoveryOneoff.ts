@@ -45,7 +45,7 @@ export function buildOneoffEmail(args: {
       "Faz um tempo que você começou a assinar o Virazo e não chegou a terminar. Estou passando só para avisar que o seu link continua valendo e para perguntar se ficou alguma dúvida. Pode responder este e-mail que eu leio.",
     ],
     [
-      "O Virazo cria vídeos curtos para você: roteiro, imagens feitas por inteligência artificial, com narração e legenda. Os planos começam em R$ 27 por mês e você tem 7 dias de garantia: se não for para você, pede o reembolso integral dentro de 7 dias da compra.",
+      "O Virazo cria vídeos curtos para você: roteiro, imagens feitas por inteligência artificial, com narração e legenda. Os planos começam em R$ 47 por mês e você tem 7 dias de garantia: se não for para você, pede o reembolso integral dentro de 7 dias da compra.",
     ],
     [cta],
     ["Esse é o único e-mail que vou mandar sobre isso. Se não fizer mais sentido, é só ignorar."],
@@ -163,7 +163,8 @@ function realDeps(cfg: NonNullable<ReturnType<typeof config>>): OneoffDeps {
           )
         : null,
     checkoutUrl: (plan, email, name, campaign) => {
-      const env = { diario: "CAKTO_CHECKOUT_DIARIO", pro: "CAKTO_CHECKOUT_PRO", ultra: "CAKTO_CHECKOUT_ULTRA" }[plan];
+      // Diário saiu de venda: quem abandonou o Diário recebe o link do Pro.
+      const env = { diario: "CAKTO_CHECKOUT_PRO", pro: "CAKTO_CHECKOUT_PRO", ultra: "CAKTO_CHECKOUT_ULTRA" }[plan];
       return checkoutLink(process.env[env]?.trim(), email, name, campaign);
     },
   };

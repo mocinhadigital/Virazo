@@ -3,7 +3,7 @@ import type Stripe from "stripe";
 import { createClient } from "@/utils/supabase/server";
 import { createServiceRoleClient } from "@/utils/supabase/service-role";
 import { stripe } from "@/lib/billing/stripe";
-import { PLANS, type PlanKey } from "@/lib/billing/plans";
+import { PLANS, SELLABLE_PLAN_KEYS, type PlanKey } from "@/lib/billing/plans";
 
 type Body = {
   item: PlanKey;
@@ -137,6 +137,9 @@ export async function POST(request: Request) {
 
     if (!plan) {
       return NextResponse.json({ error: "Plano inválido." }, { status: 400 });
+    }
+    if (!(SELLABLE_PLAN_KEYS as readonly string[]).includes(body.item)) {
+      return NextResponse.json({ error: "Este plano não está mais à venda. Escolha o Pro ou o Ultra." }, { status: 400 });
     }
 
     const supabase = await createClient();

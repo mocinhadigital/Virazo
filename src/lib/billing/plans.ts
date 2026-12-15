@@ -52,6 +52,14 @@ export const PLANS: Record<PlanKey, Plan> = {
   },
 };
 
+// Planos à venda para NOVOS clientes. O Diário saiu de venda, mas continua em
+// PLANS: quem já assina segue com o plano, o limite e o acesso de sempre, e o
+// webhook continua reconhecendo o produto/price do Diário.
+export const SELLABLE_PLAN_KEYS = ["pro", "ultra"] as const satisfies readonly PlanKey[];
+export type SellablePlanKey = (typeof SELLABLE_PLAN_KEYS)[number];
+export const SELLABLE_PLANS: Plan[] = SELLABLE_PLAN_KEYS.map((key) => PLANS[key]);
+export const LOWEST_SELLABLE_PRICE_CENTS = Math.min(...SELLABLE_PLANS.map((p) => p.monthlyPriceCents));
+
 // Sem assinatura ativa, a geração já é bloqueada antes de chegar aqui
 // (reserve_daily_video_slot rejeita com "no_subscription"). Mantido só por
 // consistência estrutural com o resto do código.

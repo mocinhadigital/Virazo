@@ -31,7 +31,7 @@ const FAQ_ITEMS = [
   {
     question: "Quantos vídeos posso criar por dia?",
     answer:
-      "De acordo com o plano escolhido: cada plano permite gerar uma quantidade fixa de vídeos por dia (Diário: 1 vídeo por dia; Pro: 2; Ultra: 3).",
+      "De acordo com o plano escolhido: cada plano permite gerar uma quantidade fixa de vídeos por dia (Pro: 2; Ultra: 3).",
   },
   {
     question: "Posso cancelar quando quiser?",

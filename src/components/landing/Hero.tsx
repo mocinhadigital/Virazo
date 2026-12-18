@@ -1,4 +1,5 @@
 import Link from "next/link";
+import HeroPhones from "./HeroPhones";
 import { LOWEST_SELLABLE_PRICE_CENTS } from "@/lib/billing/plans";
 
 const AVATARS = [
@@ -35,8 +36,10 @@ export default function Hero() {
             Seu vídeo viral pronto em 1&nbsp;minuto. Sem gravar, sem editar, sem aparecer.
           </h1>
 
-          <p className="mt-6 max-w-[52ch] text-[17px] leading-relaxed text-white/55 md:text-[19px]">
-            Você escolhe o tema, a IA cria o roteiro, a narração, as cenas animadas e a legenda. Você só posta.
+          <HeroPhones />
+
+          <p className="mt-10 max-w-[52ch] text-[17px] leading-relaxed text-white/55 md:text-[19px]">
+            Você escolhe o tema, a IA cria o roteiro, a narração, as imagens e a legenda. Você só posta.
           </p>
 
           <Link

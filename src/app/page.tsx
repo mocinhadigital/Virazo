@@ -1,5 +1,6 @@
 import Header from "@/components/landing/Header";
 import Hero from "@/components/landing/Hero";
+import Stories from "@/components/landing/Stories";
 import ViralGallery from "@/components/landing/ViralGallery";
 import RealAccounts from "@/components/landing/RealAccounts";
 import EarningsExamples from "@/components/landing/EarningsExamples";
@@ -18,6 +19,7 @@ export default function Home() {
       <Header />
       <main className="flex-1">
         <Hero />
+        <Stories />
         <ViralGallery />
         <RealAccounts />
         <EarningsExamples />

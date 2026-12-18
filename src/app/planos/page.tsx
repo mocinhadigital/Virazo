@@ -63,6 +63,9 @@ export default function PlanosPage() {
                 >
                   <h2 className="text-xl font-bold text-white">{plan.name}</h2>
                   <p className="mt-1 text-sm text-zinc-400">{plan.description}</p>
+                  <p className="mt-1 text-[13px] text-zinc-500">
+                    Vídeos de 30 ou 60 segundos (o de 60s conta como 2 vídeos do limite do dia)
+                  </p>
                   {featured && <p className="mt-1.5 text-[13px] font-medium text-pink-300">{FEATURED_TAGLINE}</p>}
 
                   <p className="mt-6 text-white">

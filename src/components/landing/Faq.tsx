@@ -31,7 +31,7 @@ const FAQ_ITEMS = [
   {
     question: "Quantos vídeos posso criar por dia?",
     answer:
-      "De acordo com o plano escolhido: cada plano permite gerar uma quantidade fixa de vídeos por dia (Pro: 2; Ultra: 3). Os vídeos podem ter 30 ou 60 segundos; o de 60 segundos conta como 2 vídeos do limite do dia.",
+      "De acordo com o plano escolhido: cada plano permite gerar uma quantidade fixa de vídeos por dia (Pro: 2; Ultra: 3). Os vídeos podem ter 15, 30 ou 60 segundos (nas séries, 30 ou 60). O de 60 segundos conta como 2 vídeos do limite do dia e só existe no Pro e no Ultra.",
   },
   {
     question: "Posso cancelar quando quiser?",

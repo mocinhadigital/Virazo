@@ -11,6 +11,7 @@ import {
   AlertTriangle,
   RotateCcw,
   Sparkles,
+  Smartphone,
 } from "lucide-react";
 import { useDashboard, VideoGenerationError } from "./DashboardContext";
 import VideoProgress from "./VideoProgress";
@@ -19,6 +20,9 @@ import { VISUAL_STYLES } from "./visualStyles";
 import StoryChoiceDialog from "./script/StoryChoiceDialog";
 import VideoScriptDialog, { EMPTY_VIDEO_SCRIPT_CACHE, type VideoScriptCache } from "./script/VideoScriptDialog";
 import type { ScriptPayload } from "@/lib/script/limits";
+import VideoPreview from "./preview/VideoPreview";
+import CaptionSample from "./preview/CaptionSample";
+import { useSamplePlayer, voiceSampleUrl } from "./preview/samples";
 
 type StepKey =
   | "tema"
@@ -99,7 +103,8 @@ function WizardPanel() {
   const [style, setStyle] = useState<string | null>(wizardInitial.style ?? null);
   const [duration, setDuration] = useState<string | null>(null);
   const [voice, setVoice] = useState<string | null>(null);
-  const [playingVoice, setPlayingVoice] = useState<string | null>(null);
+  const [previewOpen, setPreviewOpen] = useState(false); // só no celular: o botão "Ver prévia"
+  const { playing: playingSample, toggle: toggleSample } = useSamplePlayer();
   const [captionsOn, setCaptionsOn] = useState(true);
   const [captionStyle, setCaptionStyle] = useState<string | null>("Destaque");
   // Quadro "Roteiro do vídeo" (abre depois da revisão final). Ler, editar e refazer o
@@ -238,14 +243,25 @@ function WizardPanel() {
     setFailedVideoId(null);
   }
 
+  // Amostra real e salva da voz (a prévia nunca chama a ElevenLabs).
   function toggleVoicePreview(name: string) {
-    if (playingVoice === name) {
-      setPlayingVoice(null);
-      return;
-    }
-    setPlayingVoice(name);
-    setTimeout(() => setPlayingVoice((current) => (current === name ? null : current)), 1400);
+    const url = voiceSampleUrl(name);
+    if (url) toggleSample(url, 10);
   }
+
+  const previewImage = VISUAL_STYLES.find((v) => v.name === visualStyle)?.thumbnail ?? null;
+  const previewVoiceUrl = voiceSampleUrl(voice);
+  const previewNode = (phoneClassName: string) => (
+    <VideoPreview
+      image={previewImage}
+      imageName={visualStyle}
+      captionsOn={captionsOn}
+      captionStyle={captionStyle}
+      voiceLabel={voice}
+      voiceUrl={previewVoiceUrl}
+      phoneClassName={phoneClassName}
+    />
+  );
 
   const selectedStyleOption = styleOptions.find((s) => s.title === style);
 
@@ -255,7 +271,7 @@ function WizardPanel() {
       onClick={closeWizard}
     >
       <div
-        className="relative flex max-h-[92vh] w-full flex-col overflow-hidden rounded-t-3xl border border-white/10 bg-[#0a0a12] sm:max-w-lg sm:rounded-3xl"
+        className={`relative flex max-h-[92vh] w-full flex-col overflow-hidden rounded-t-3xl border border-white/10 bg-[#0a0a12] sm:rounded-3xl ${isFormStep ? "md:max-w-3xl" : "sm:max-w-lg"}`}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -289,10 +305,30 @@ function WizardPanel() {
               />
             </div>
           )}
+
+          {isFormStep && (
+            <button
+              type="button"
+              onClick={() => setPreviewOpen((v) => !v)}
+              aria-expanded={previewOpen}
+              className="mt-3 inline-flex w-full items-center justify-center gap-2 rounded-xl border border-white/10 bg-white/[0.04] py-2 text-[13px] font-semibold text-zinc-200 md:hidden"
+            >
+              <Smartphone className="h-4 w-4" />
+              {previewOpen ? "Esconder prévia" : "Ver prévia"}
+            </button>
+          )}
         </div>
 
+        {/* Prévia no celular: abre entre o cabeçalho e as opções, empurrando-as (nada fica coberto). */}
+        {isFormStep && previewOpen && (
+          <div className="h-[40vh] shrink-0 border-b border-white/[0.06] bg-black/20 px-5 py-3 md:hidden">
+            {previewNode("min-h-0 flex-1")}
+          </div>
+        )}
+
+        <div className="flex min-h-0 flex-1">
         {/* Body */}
-        <div className="flex-1 overflow-y-auto px-5 py-5 sm:px-6">
+        <div className="min-w-0 flex-1 overflow-y-auto px-5 py-5 sm:px-6">
           {step === "tema" && (
             <div className="flex flex-col gap-2.5">
               {/* Vídeo Realista ✨ é um produto à parte: troca para o assistente dele. */}
@@ -445,7 +481,7 @@ function WizardPanel() {
             <div className="flex flex-col gap-2.5">
               {VOICES.map(({ name, tag }) => {
                 const isSelected = voice === name;
-                const isPlaying = playingVoice === name;
+                const isPlaying = playingSample !== null && playingSample === voiceSampleUrl(name);
                 return (
                   <div
                     key={name}
@@ -521,14 +557,17 @@ function WizardPanel() {
                         key={name}
                         type="button"
                         onClick={() => setCaptionStyle(name)}
-                        className={`flex items-center justify-between rounded-2xl border p-3.5 text-left transition-colors ${
+                        className={`flex flex-col gap-2.5 rounded-2xl border p-3.5 text-left transition-colors ${
                           isSelected
                             ? "border-[#4C3BFF]/60 bg-white/[0.08]"
                             : "border-white/10 bg-white/[0.02] hover:bg-white/[0.05]"
                         }`}
                       >
-                        <span className="text-sm font-medium text-white">{name}</span>
-                        <span className="text-xs text-zinc-500">{sample}</span>
+                        <span className="flex items-center justify-between gap-3">
+                          <span className="text-sm font-medium text-white">{name}</span>
+                          <span className="text-xs text-zinc-500">{sample}</span>
+                        </span>
+                        <CaptionSample styleName={name} />
                       </button>
                     );
                   })}
@@ -724,6 +763,14 @@ function WizardPanel() {
               </div>
             </div>
           )}
+        </div>
+
+        {/* Prévia no computador: fica ao lado das opções. */}
+        {isFormStep && (
+          <aside className="hidden w-[270px] shrink-0 overflow-y-auto border-l border-white/[0.06] bg-black/20 px-4 py-5 md:block">
+            <div className="sticky top-0 flex justify-center">{previewNode("w-[220px]")}</div>
+          </aside>
+        )}
         </div>
 
         {/* Footer */}

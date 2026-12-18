@@ -151,3 +151,53 @@ body {
     transform: translateX(-50%);
   }
 }
+
+/* Prévia do vídeo (criação de vídeo e de série): a mesma fonte da legenda do vídeo final. */
+@font-face {
+  font-family: "VirazoCaption";
+  src: url("/fonts/Roboto-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: "VirazoCaption";
+  src: url("/fonts/Roboto-Bold.ttf") format("truetype");
+  font-weight: 700;
+  font-display: swap;
+}
+
+/* Movimento de câmera de cada cena — mesmos 4 movimentos e os mesmos 18% de render.ts
+   (zoom entrando, deslocamento à direita, zoom saindo, deslocamento à esquerda), mais o
+   fade curto (~0,12s de 3,5s) nas bordas. Linear, como o zoompan do vídeo real. */
+.pv-motion { animation-duration: 3.5s; animation-timing-function: linear; animation-fill-mode: forwards; }
+.pv-zoomIn { animation-name: pv-zoom-in; }
+.pv-zoomOut { animation-name: pv-zoom-out; }
+.pv-panRight { animation-name: pv-pan-right; }
+.pv-panLeft { animation-name: pv-pan-left; }
+@keyframes pv-zoom-in {
+  0% { transform: scale(1); opacity: 0; }
+  3.4% { opacity: 1; }
+  96.6% { opacity: 1; }
+  100% { transform: scale(1.18); opacity: 0; }
+}
+@keyframes pv-zoom-out {
+  0% { transform: scale(1.18); opacity: 0; }
+  3.4% { opacity: 1; }
+  96.6% { opacity: 1; }
+  100% { transform: scale(1); opacity: 0; }
+}
+@keyframes pv-pan-right {
+  0% { transform: translateX(9%) scale(1.18); opacity: 0; }
+  3.4% { opacity: 1; }
+  96.6% { opacity: 1; }
+  100% { transform: translateX(-9%) scale(1.18); opacity: 0; }
+}
+@keyframes pv-pan-left {
+  0% { transform: translateX(-9%) scale(1.18); opacity: 0; }
+  3.4% { opacity: 1; }
+  96.6% { opacity: 1; }
+  100% { transform: translateX(9%) scale(1.18); opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pv-motion { animation: none; }
+}

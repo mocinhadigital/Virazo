@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import {
@@ -15,6 +15,8 @@ import {
   CheckCircle2,
   CalendarClock,
   Hand,
+  Square,
+  Smartphone,
 } from "lucide-react";
 import { styleOptions } from "../styleOptions";
 import RealisticNotice from "../realistic/RealisticNotice";
@@ -24,6 +26,9 @@ import type { MusicTrackRecord } from "../musicMapping";
 import { useDashboard } from "../DashboardContext";
 import { LockedFeatureCard } from "../RealisticOnlyLock";
 import StoryTextBox from "../script/StoryTextBox";
+import VideoPreview from "../preview/VideoPreview";
+import CaptionSample from "../preview/CaptionSample";
+import { useSamplePlayer, voiceSampleUrl } from "../preview/samples";
 import { checkScriptWords, countWords } from "@/lib/script/limits";
 import { suggestTone } from "./tone";
 import { parseGenerationError } from "@/lib/billing/dailyLimit";
@@ -65,18 +70,6 @@ function describeFirstRun(iso: string | null | undefined): string | null {
   const [, m, d] = dayKey(when).split("-");
   return `no dia ${d}/${m} às ${hhmm}`;
 }
-
-// Prévia animada da Etapa 5 (Estilo de legenda): no AutoShortz os 4 cards de
-// estilo (exceto "Sem legenda") mostram a mesma frase revelada palavra por
-// palavra, sincronizada entre os cards — confirmado ao vivo observando o
-// texto mudar de "VOCÊ" para "SABIA" e "DISSO?" nessa ordem, formando "VOCÊ
-// SABIA DISSO?". Não consegui cronometrar o intervalo exato em milissegundos
-// pela ferramenta de automação (a aba fica em segundo plano — o Chrome
-// limita/pausa timers de abas não visíveis, `document.visibilityState`
-// ficou "hidden" o tempo todo), então o intervalo abaixo é uma estimativa
-// deliberada a ajustar depois olhando os dois lado a lado ao vivo.
-const CAPTION_PREVIEW_WORDS = ["VOCÊ", "SABIA", "DISSO?"];
-const CAPTION_PREVIEW_INTERVAL_MS = 700;
 
 const NICHO_PRESETS = [
   {
@@ -172,8 +165,8 @@ export default function SeriesWizard() {
   const [form, setForm] = useState<FormState>(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [previewLoadingVoice, setPreviewLoadingVoice] = useState<string | null>(null);
-  const previewAudioRef = useRef<HTMLAudioElement | null>(null);
+  const [previewOpen, setPreviewOpen] = useState(false); // só no celular: o botão "Ver prévia"
+  const { playing: playingSample, toggle: toggleSample } = useSamplePlayer();
   const [musicTab, setMusicTab] = useState<"prontas" | "personalizada">("prontas");
   const [musicTracks, setMusicTracks] = useState<MusicTrackRecord[]>([]);
   const [musicLoading, setMusicLoading] = useState(false);
@@ -194,9 +187,10 @@ export default function SeriesWizard() {
   const [storyMode, setStoryMode] = useState<null | "own" | "ai">(null);
   const [storyText, setStoryText] = useState("");
   const [tomTouched, setTomTouched] = useState(false);
-  const [captionWordIndex, setCaptionWordIndex] = useState(0);
 
   // Série de Vídeo Realista não usa a história escrita (ela tem o fluxo próprio): sem esse passo.
+  // A prévia é só do vídeo normal: o Vídeo Realista segue como está.
+  const showPreview = !form.realistic;
   const steps = form.realistic ? STEP_ORDER.filter((s) => s !== "historia") : STEP_ORDER;
   const stepIndex = steps.indexOf(step);
 
@@ -213,14 +207,6 @@ export default function SeriesWizard() {
   useEffect(() => {
     if (!plan && !realisticOnly) openPlanModal();
   }, [plan, realisticOnly, openPlanModal]);
-
-  useEffect(() => {
-    if (step !== "legenda") return;
-    const id = setInterval(() => {
-      setCaptionWordIndex((i) => (i + 1) % CAPTION_PREVIEW_WORDS.length);
-    }, CAPTION_PREVIEW_INTERVAL_MS);
-    return () => clearInterval(id);
-  }, [step]);
 
   function update<K extends keyof FormState>(key: K, value: FormState[K]) {
     setForm((f) => ({ ...f, [key]: value }));
@@ -249,11 +235,9 @@ export default function SeriesWizard() {
     }));
   }
 
+  // Amostra curta da música (a mesma faixa da biblioteca; nada é gerado).
   function playMusicPreview(url: string) {
-    previewAudioRef.current?.pause();
-    const audio = new Audio(url);
-    previewAudioRef.current = audio;
-    audio.play().catch(() => {});
+    toggleSample(url, 12);
   }
 
   async function handleMusicUpload(file: File) {
@@ -275,23 +259,10 @@ export default function SeriesWizard() {
     }
   }
 
-  async function playVoicePreview(voiceName: string) {
-    previewAudioRef.current?.pause();
-    setPreviewLoadingVoice(voiceName);
-    try {
-      const res = await fetch(`/api/voices/preview?voice=${encodeURIComponent(voiceName)}&lang=${form.idioma}`);
-      if (!res.ok) throw new Error("Não foi possível carregar a prévia.");
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const audio = new Audio(url);
-      previewAudioRef.current = audio;
-      audio.addEventListener("ended", () => URL.revokeObjectURL(url));
-      await audio.play();
-    } catch {
-      // Falha silenciosa: o botão volta ao ícone de play, sem travar a UI.
-    } finally {
-      setPreviewLoadingVoice(null);
-    }
+  // Amostra real e salva da voz no idioma escolhido (nunca chama a ElevenLabs).
+  function playVoicePreview(voiceName: string) {
+    const url = voiceSampleUrl(voiceName, form.idioma);
+    if (url) toggleSample(url, 10);
   }
 
   // Vídeo Realista sem créditos suficientes (1 para 30s, 2 para 60s): não deixa avançar nem salvar.
@@ -523,8 +494,27 @@ export default function SeriesWizard() {
     );
   }
 
+  const previewTrack = musicTracks.find((t) => form.backgroundMusicIds.includes(t.id));
+  const previewVoiceName = form.voice || null;
+  const previewNode = (phoneClassName: string) => (
+    <VideoPreview
+      image={VISUAL_STYLES.find((v) => v.name === form.visualStyle)?.thumbnail ?? null}
+      imageName={form.visualStyle}
+      captionsOn={form.captionsEnabled && !!form.captionStyle}
+      captionStyle={form.captionStyle || null}
+      voiceLabel={previewVoiceName}
+      voiceUrl={voiceSampleUrl(previewVoiceName, form.idioma)}
+      musicLabel={previewTrack?.title}
+      musicUrl={previewTrack?.url ?? null}
+      phoneClassName={phoneClassName}
+    />
+  );
+
   return (
-    <div className="mx-auto max-w-[720px]">
+    <div
+      className={`mx-auto max-w-[720px] ${showPreview ? "lg:grid lg:max-w-[1030px] lg:grid-cols-[minmax(0,720px)_250px] lg:gap-10" : ""}`}
+    >
+    <div className="min-w-0">
       <div className="flex gap-2">
         {steps.map((s, i) => (
           <span
@@ -535,6 +525,26 @@ export default function SeriesWizard() {
           />
         ))}
       </div>
+
+      {showPreview && (
+        <div className="lg:hidden">
+          <button
+            type="button"
+            onClick={() => setPreviewOpen((v) => !v)}
+            aria-expanded={previewOpen}
+            className="mt-5 inline-flex w-full items-center justify-center gap-2 rounded-xl border border-white/10 bg-white/[0.04] py-2.5 text-[14px] font-semibold text-zinc-200"
+          >
+            <Smartphone className="h-4 w-4" />
+            {previewOpen ? "Esconder prévia" : "Ver prévia"}
+          </button>
+          {/* Abre em linha, empurrando as opções para baixo (nada fica coberto). */}
+          {previewOpen && (
+            <div className="mt-3 h-[40vh] rounded-2xl border border-white/[0.08] bg-black/20 px-4 py-3">
+              {previewNode("min-h-0 flex-1")}
+            </div>
+          )}
+        </div>
+      )}
 
       <div className="mt-10">
         <div className="flex flex-wrap items-center gap-3">
@@ -712,7 +722,8 @@ export default function SeriesWizard() {
               <div className="mt-2 overflow-hidden rounded-[20px] border border-white/[0.08]">
                 {SERIES_VOICES.map((v, i) => {
                   const isSelected = form.voice === v.name;
-                  const isLoadingPreview = previewLoadingVoice === v.name;
+                  const isLoadingPreview = false;
+                  const isPlayingPreview = playingSample !== null && playingSample === voiceSampleUrl(v.name, form.idioma);
                   return (
                     <div
                       key={v.name}
@@ -756,11 +767,7 @@ export default function SeriesWizard() {
                         disabled={isLoadingPreview}
                         className="flex size-10 shrink-0 items-center justify-center rounded-xl border border-white/[0.08] text-white/55 transition-colors hover:border-white/[0.14] hover:text-white/92 disabled:cursor-wait"
                       >
-                        {isLoadingPreview ? (
-                          <Loader2 className="h-4 w-4 animate-spin" />
-                        ) : (
-                          <Play className="h-4 w-4" />
-                        )}
+                        {isPlayingPreview ? <Square className="h-4 w-4 fill-current" /> : <Play className="h-4 w-4" />}
                       </button>
                     </div>
                   );
@@ -950,33 +957,7 @@ export default function SeriesWizard() {
                       : "border-white/[0.08] bg-[#141416] hover:border-white/20"
                   }`}
                 >
-                  <div className="flex h-24 w-full items-center justify-center rounded-xl bg-gradient-to-b from-[#4a4a4f] to-[#2a2a2e]">
-                    <span
-                      key={captionWordIndex}
-                      className="animate-caption-word-pop text-[30px] font-black"
-                      style={{
-                        fontFamily: '"Arial Black", "Arial Bold", Arial, sans-serif',
-                        lineHeight: 1.1,
-                        letterSpacing: "-0.01em",
-                        color: c.color,
-                        textTransform: c.textTransform,
-                        // paintOrder "stroke" pinta o contorno ANTES do
-                        // preenchimento — o preenchimento sólido cobre a
-                        // metade interna do traço, deixando o interior da
-                        // letra limpo e só a borda externa contornada
-                        // (padrão inverso ao CSS default, que "come" o
-                        // interior da letra com o contorno por cima).
-                        paintOrder: "stroke",
-                        WebkitTextStroke:
-                          c.strokeColor && c.strokeWidth !== "0px"
-                            ? `${c.strokeWidth} ${c.strokeColor}`
-                            : undefined,
-                        textShadow: "rgba(0, 0, 0, 0.55) 0px 1.88px 0px",
-                      }}
-                    >
-                      {CAPTION_PREVIEW_WORDS[captionWordIndex]}
-                    </span>
-                  </div>
+                  <CaptionSample styleName={c.name} />
                   <p className="mt-3 text-[14px] font-medium text-white/92">{c.name}</p>
                 </button>
               );
@@ -1272,6 +1253,14 @@ export default function SeriesWizard() {
               : "Continuar"}
         </button>
       </div>
+    </div>
+
+    {/* Prévia no computador: fica ao lado das opções e acompanha a rolagem. */}
+    {showPreview && (
+      <aside className="hidden lg:block">
+        <div className="sticky top-6 pt-10">{previewNode("w-[230px]")}</div>
+      </aside>
+    )}
     </div>
   );
 }
